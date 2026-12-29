@@ -90,7 +90,8 @@ async function latestRelease() {
     if (process.env.CLAUDE_NONSTOP_RELEASES_URL) return null;
     const viaSite = await latestFromSite();
     if (viaSite) return viaSite;
-    const err = new Error(r.status === 403 || r.status === 429 ? "GitHub isn't answering update checks from this network right now (rate limited); try again in an hour" : `couldn't reach GitHub to check for updates (${r.status ? `HTTP ${r.status}` : String(r.body || 'no answer').slice(0, 120)})`);
+    const err = new Error(r.status === 403 || r.status === 429 ? "GitHub isn't answering update checks from this network right now (rate limited); try again in an hour" : `couldn't reach GitHub to check for updates. ${r.offline ? 'Check your internet connection, then try again' : `GitHub is having problems (error ${r.status}). Try again later`}`);
+    log(`update: GitHub answered ${r.status || 'nothing'} (${String(r.body || '').slice(0, 120)})`);
     err.checkFailed = true;
     throw err;
   }

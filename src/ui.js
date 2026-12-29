@@ -27,6 +27,8 @@ const providers = require('./providers');
 const codex = require('./codex');
 const hosts = require('./hosts');
 const events = require('./events');
+const causes = require('./causes');
+const link = require('./link');
 const checks = require('./checks');
 const relay = require('./relay');
 const { log } = require('./files');
@@ -127,6 +129,11 @@ function modelChoices(cfg, s) {
   return { anthropic: models.list('anthropic').map(([id, name]) => [id, name, 'Claude']), openai, gemini };
 }
 
+function connection() {
+  const c = link.status();
+  return c.ok ? c : { ...c, text: `${causes.connectionText(c, { waiting: false })} Requests wait here and go out by themselves when it's back.` };
+}
+
 function snapshot(ctx) {
   const { cfg, vault: v } = ctx.current();
   const s = state.load();
@@ -142,6 +149,9 @@ function snapshot(ctx) {
     desktopAdvice: s.desktopAdvice && { ...s.desktopAdvice, text: require('./desktopadvice').message(s.desktopAdvice) },
     claudeFound: Boolean(claude.findClaude()),
     checking: checks.checking(),
+    // Whether the services can be reached, as the last request found it: { ok } or
+    // { ok: false, kind, service, since, text }.
+    connection: connection(),
     accounts: cfg.accounts.map((a) => ({
       id: a.id,
       label: a.label,
@@ -149,6 +159,8 @@ function snapshot(ctx) {
       provider: a.provider || 'anthropic',
       enabled: a.enabled !== false,
       lastCheck: s.accounts[a.id] || null,
+      // What's wrong with it in plain words, when something is: { kind, until, text }.
+      problem: causes.problem('account', a, s.accounts[a.id]),
       usage: s.usage[a.id] ? { ...s.usage[a.id], text: usage.describe(s.usage[a.id]) } : null,
     })),
     keys: v.keys.map((k) => ({
@@ -158,6 +170,7 @@ function snapshot(ctx) {
       provider: k.provider || 'anthropic',
       addedAt: k.addedAt,
       lastCheck: s.keys[k.id] || null,
+      problem: causes.problem('key', k, s.keys[k.id]),
       coolingDown: state.isCoolingDown(k.id, cfg.cooldownMinutes),
       enabled: !relay.isPaused(cfg, 'key', k),
     })),
@@ -190,15 +203,16 @@ async function addKey(body) {
   const check = await checks.key(entry);
   // A new key may read a provider's model list the others couldn't.
   if (check && check.verdict !== 'used-up') require('./models').refresh({ force: true }).catch(() => {});
-  return { id: entry.id, check };
+  return { id: entry.id, check: { ...check, text: causes.aboutCheck('key', entry, check, link.status()) } };
 }
 
 async function checkKey(id) {
   const entry = vault.load().keys.find((k) => k.id === id);
   if (!entry) throw httpError(404, 'That key no longer exists.');
   const result = await checks.key(entry);
-  events.emit('check', { label: entry.label, verdict: result.verdict, status: result.status });
-  return result;
+  const text = causes.aboutCheck('key', entry, result, link.status());
+  events.emit('check', { label: entry.label, verdict: result.verdict, status: result.status, text });
+  return { ...result, text };
 }
 
 async function checkAllKeys() {
@@ -316,7 +330,7 @@ function startChatgptLogin(account) {
   }).catch((err) => {
     job.done = true;
     job.ok = false;
-    job.output += `\n${err.message}\n`;
+    job.output += `\n${causes.plain(err, 'The sign-in page')}\n`;
     log(`sign-in for "${account.label}" failed: ${err.message}`);
   });
   return job;
@@ -343,7 +357,7 @@ function startGeminiLogin(account) {
   }).catch((err) => {
     job.done = true;
     job.ok = false;
-    job.output += `\n${err.message}\n`;
+    job.output += `\n${causes.plain(err, 'The sign-in page')}\n`;
     log(`sign-in for "${account.label}" failed: ${err.message}`);
   });
   return job;
@@ -382,7 +396,7 @@ function startImport(account) {
     job.codex = results.codex || null;
     if ((job.counts.imported || 0) + (job.counts.updated || 0) > 0) desktopImportWanted = true;
   }).catch((err) => {
-    job.error = err.message;
+    job.error = causes.plain(err, 'Its cloud sessions');
     log(`imports: ${account.label}: ${err.message}`);
   }).finally(() => {
     job.done = true;
@@ -485,14 +499,17 @@ async function accountStatuses() {
   return Object.fromEntries(list.map((a, i) => [a.id, results[i]]));
 }
 
-function checkAccount(id) {
+async function checkAccount(id) {
   const account = findAccount(id);
-  return checks.account(account, accounts.notClaude(account) ? null : requireClaude());
+  const result = await checks.account(account, accounts.notClaude(account) ? null : requireClaude());
+  return result && { ...result, text: causes.aboutCheck('account', account, result, link.status()) };
 }
 
 // The page asks for this whenever it opens; anything with a clear answer from the last
 // few minutes is left alone. Returns at once: the page hears when each check ends.
 function startChecks() {
+  // Somebody is looking: if the connection was lost, see whether it's back.
+  link.look();
   checks.all({ freshMs: 5 * 60000 });
   usage.refreshAll({ freshMs: 60000 }).catch(() => null);
   return { checking: checks.checking() };

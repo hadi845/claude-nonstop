@@ -56,9 +56,10 @@ const recordChatgptModels = (id, slugs) => update((s) => (s.chatgptModels[id] = 
 const recordGoogleModels = (id, list, locked = []) => update((s) => (s.googleModels[id] = { list, locked, at: Date.now() }));
 const setAntigravityVersion = (v) => update((s) => (s.antigravityVersion = v));
 
+// Whether a key was found unusable (out of credit, or not accepted) a short while ago.
 function isCoolingDown(id, minutes) {
   const k = load().keys[id];
-  return Boolean(k && k.verdict === 'used-up' && Date.now() - k.at < minutes * 60000);
+  return Boolean(k && (k.verdict === 'used-up' || k.verdict === 'refused') && Date.now() - k.at < minutes * 60000);
 }
 
 // Records which account or key terminal sessions are on, writing only when it changes.

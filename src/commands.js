@@ -13,6 +13,7 @@ const keys = require('./keys');
 const relay = require('./relay');
 const accounts = require('./accounts');
 const state = require('./state');
+const causes = require('./causes');
 const claude = require('./claude');
 const keystore = require('./keystore');
 const desktop = require('./desktop');
@@ -43,18 +44,16 @@ function ago(at) {
   return `${Math.round(m / 60)} h ago`;
 }
 
-function describeKeyCheck(c) {
+function describeKeyCheck(c, entry) {
   if (!c) return 'not checked yet';
-  const detail = c.detail ? `: ${c.detail}` : '';
-  if (c.verdict === 'ok') return 'works';
-  if (c.verdict === 'used-up') return `used up (HTTP ${c.status}${detail})`;
-  return `kept, the problem isn't this key (${c.status ? `HTTP ${c.status}` : 'no answer'}${detail})`;
+  return c.verdict === 'ok' ? 'works' : causes.aboutCheck('key', entry, c);
 }
 
-function describeAccountCheck(c, u) {
+function describeAccountCheck(c, u, account) {
   const used = u && u.session ? `; ${require('./usage').describe(u)}` : '';
   if (!c) return `not checked yet${used}`;
-  return `${c.ok ? 'had usage left' : c.reason} (${ago(c.at)})${used}`;
+  const problem = causes.problem('account', account, c);
+  return `${problem ? problem.text.replace(/\.$/, '') : c.ok ? 'had usage left' : 'not checked since something went wrong'} (${ago(c.at)})${used}`;
 }
 
 function requireClaude() {
@@ -187,8 +186,8 @@ function describeLine(cfg, s, l, i) {
   const paused = relay.isPaused(cfg, l.type, l.item) ? ' (paused)' : '';
   const p = providers.of(l.item);
   const what = l.type === 'account'
-    ? `${l.item.label} (${accounts.serviceName(l.item)} account)${paused}: ${describeAccountCheck(s.accounts[l.item.id], s.usage[l.item.id])}`
-    : `${l.item.label} (${p.name} API key ${keys.mask(l.item.key)})${paused}: ${describeKeyCheck(s.keys[l.item.id])}`;
+    ? `${l.item.label} (${accounts.serviceName(l.item)} account)${paused}: ${describeAccountCheck(s.accounts[l.item.id], s.usage[l.item.id], l.item)}`
+    : `${l.item.label} (${p.name} API key ${keys.mask(l.item.key)})${paused}: ${describeKeyCheck(s.keys[l.item.id], l.item)}`;
   return `${i + 1}. ${what}`;
 }
 
@@ -241,7 +240,7 @@ async function checkAllKeys() {
   out('API keys, tried top to bottom:');
   for (const [i, entry] of v.keys.entries()) {
     const check = await keys.check(entry, cfg);
-    out(`  ${i + 1}. ${entry.label.padEnd(16)} ${keys.mask(entry.key).padEnd(20)} ${describeKeyCheck(check)}`);
+    out(`  ${i + 1}. ${entry.label.padEnd(16)} ${keys.mask(entry.key).padEnd(20)} ${describeKeyCheck(check, entry)}`);
   }
   return 0;
 }
@@ -267,7 +266,7 @@ async function addKey(label) {
   }
   log(`added API key "${entry.label}"`);
   const check = await keys.check(entry, config.load());
-  out(`Saved "${entry.label}" (${keys.mask(key)}): ${describeKeyCheck(check)}`);
+  out(`Saved "${entry.label}" (${keys.mask(key)}): ${describeKeyCheck(check, entry)}`);
   return 0;
 }
 
@@ -299,7 +298,7 @@ async function listAccounts() {
   for (const [i, a] of cfg.accounts.entries()) {
     const login = bin || accounts.notClaude(a) ? await accounts.status(a, bin) : { loggedIn: null, error: 'Claude Code was not found' };
     const who = login.loggedIn ? `signed in${login.email ? ` as ${login.email}` : ''}${login.plan ? ` (${login.plan})` : ''}` : login.loggedIn === false ? 'not signed in' : `sign-in not checked (${login.error})`;
-    out(`  ${i + 1}. ${a.label} (${accounts.serviceName(a)})${a.enabled === false ? ' (off)' : ''}: ${who}; ${describeAccountCheck(s.accounts[a.id], s.usage[a.id])}`);
+    out(`  ${i + 1}. ${a.label} (${accounts.serviceName(a)})${a.enabled === false ? ' (off)' : ''}: ${who}; ${describeAccountCheck(s.accounts[a.id], s.usage[a.id], a)}`);
   }
   out('');
   out('Add one with `claude-nonstop accounts add "Work"` (a Claude account), `claude-nonstop accounts add "Work" --chatgpt` or `--gemini`, or in `claude-nonstop ui`.');
@@ -316,12 +315,12 @@ async function signInChatgpt(account) {
   try {
     creds = await login.done;
   } catch (err) {
-    say(`sign-in didn't finish: ${err.message}. Try again with \`claude-nonstop accounts login ${account.label}\`.`);
+    say(`sign-in didn't finish: ${causes.plain(err, 'The sign-in page').replace(/\.$/, '')}. Try again with \`claude-nonstop accounts login ${account.label}\`.`);
     return 1;
   }
   state.forgetAccount(account.id);
   const check = await accounts.probeChatgpt(account);
-  out(`Signed in to "${account.label}"${creds.email ? ` as ${creds.email}` : ''}${creds.plan ? ` (${creds.plan})` : ''}: ${check.ok ? 'it has usage left' : check.reason}`);
+  out(`Signed in to "${account.label}"${creds.email ? ` as ${creds.email}` : ''}${creds.plan ? ` (${creds.plan})` : ''}: ${check.ok ? 'it has usage left' : causes.aboutCheck('account', account, check)}`);
   return 0;
 }
 
@@ -335,12 +334,12 @@ async function signInGemini(account) {
   try {
     creds = await login.done;
   } catch (err) {
-    say(`sign-in didn't finish: ${err.message}. Try again with \`claude-nonstop accounts login ${account.label}\`.`);
+    say(`sign-in didn't finish: ${causes.plain(err, 'The sign-in page').replace(/\.$/, '')}. Try again with \`claude-nonstop accounts login ${account.label}\`.`);
     return 1;
   }
   state.forgetAccount(account.id);
   const check = await accounts.probeGemini(account);
-  out(`Signed in to "${account.label}"${creds.email ? ` as ${creds.email}` : ''}${creds.tier ? ` (${creds.tier})` : ''}: ${check.ok ? 'it has usage left' : check.reason}`);
+  out(`Signed in to "${account.label}"${creds.email ? ` as ${creds.email}` : ''}${creds.tier ? ` (${creds.tier})` : ''}: ${check.ok ? 'it has usage left' : causes.aboutCheck('account', account, check)}`);
   return 0;
 }
 
@@ -355,7 +354,7 @@ async function signIn(account, bin) {
     return code;
   }
   const check = await accounts.probe(account, bin);
-  out(`Signed in to "${account.label}": ${check.ok ? 'it has usage left' : check.reason}`);
+  out(`Signed in to "${account.label}": ${check.ok ? 'it has usage left' : causes.aboutCheck('account', account, check)}`);
   if (process.stdin.isTTY && (await prompt.confirm(`Bring "${account.label}"'s cloud sessions to this computer, so you can resume them here?`, true))) {
     await sessionsCommand(['import', account.label]);
   }
@@ -384,7 +383,7 @@ async function accountsCommand([sub, ...rest] = []) {
         try {
           const creds = openaiAuth.importCodexAuth(account.id);
           const check = await accounts.probeChatgpt(account);
-          out(`Added "${account.label}" with Codex's sign-in${creds.email ? ` (${creds.email})` : ''}: ${check.ok ? 'it has usage left' : check.reason}`);
+          out(`Added "${account.label}" with Codex's sign-in${creds.email ? ` (${creds.email})` : ''}: ${check.ok ? 'it has usage left' : causes.aboutCheck('account', account, check)}`);
           return 0;
         } catch (err) {
           config.update((c) => (c.accounts = c.accounts.filter((a) => a.id !== account.id)));
@@ -408,7 +407,7 @@ async function accountsCommand([sub, ...rest] = []) {
     const bin = cfg.accounts.some((a) => a.enabled !== false && !accounts.notClaude(a)) ? requireClaude() : claude.findClaude();
     for (const a of cfg.accounts.filter((x) => x.enabled !== false)) {
       const r = await accounts.probe(a, bin);
-      out(`  ${a.label}: ${r.ok ? 'has usage left' : r.reason}`);
+      out(`  ${a.label}: ${r.ok ? 'has usage left' : causes.aboutCheck('account', a, r)}`);
     }
     return 0;
   }
@@ -722,7 +721,7 @@ async function updateCommand() {
   try {
     result = await require('./update').checkAndInstall();
   } catch (err) {
-    say(`couldn't update: ${err.message}. You're on ${require('../package.json').version}.`);
+    say(`couldn't update: ${causes.plain(err, 'GitHub').replace(/\.$/, '')}. You're still on ${require('../package.json').version}.`);
     return 1;
   }
   if (!result.updated) {
@@ -902,7 +901,7 @@ async function sessionsCommand([sub, ...rest] = []) {
         for (const s of list.slice(0, 8)) out(`      ${s.imported ? (s.imported.upToDate ? '✓' : '↻') : '·'} ${s.title}${s.repo ? `  (${s.repo.url})` : ''}`);
         if (list.length > 8) out(`      … and ${list.length - 8} more`);
       } catch (err) {
-        out(`  ${a.label}: ${err.message}`);
+        out(`  ${a.label}: ${causes.plain(err, 'Its cloud sessions')}`);
       }
     }
     out('');

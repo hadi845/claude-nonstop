@@ -14,6 +14,9 @@
 //     (autoContinueAtUsageLimit, on by default). On API keys, which Claude Code doesn't
 //     wait for, claude-nonstop waits instead and reopens the conversation as soon as an
 //     account or a key has usage again.
+//   - A turn that ended because of the connection isn't a limit: the conversation stays on its
+//     line, and once the service can be reached again it reopens there and carries on. Once for
+//     each failure (see `reconnect`).
 //   - In Automatic mode, a session that ended up on API keys goes back to an account higher
 //     in your order once it has usage again: at the end of a turn, so nothing is cut off,
 //     the same conversation reopens there. A line you plugged the cable into stays put.
@@ -30,10 +33,14 @@ const relay = require('./relay');
 const accounts = require('./accounts');
 const state = require('./state');
 const claude = require('./claude');
+const link = require('./link');
+const providers = require('./providers');
 const { log, ensureHome } = require('./files');
 
 const CONTINUE_PROMPT = 'Continue where you left off.';
-const LIMIT_ERRORS = 'rate_limit|billing_error|authentication_failed|invalid_request';
+// Claude Code's names for the failures worth a look. An API key without credit comes as
+// 'unknown' (seen with Claude Code 2.1.332 and 2.1.358), a lost connection as 'server_error'.
+const FAILURES = 'rate_limit|billing_error|authentication_failed|oauth_org_not_allowed|account_on_hold|invalid_request|server_error|unknown';
 
 const say = (message) => process.stderr.write(`claude-nonstop: ${message}\n`);
 const shellQuote = (s) => (process.platform === 'win32' ? `"${s}"` : `'${String(s).replace(/'/g, `'\\''`)}'`);
@@ -53,7 +60,9 @@ async function hook() {
       event: data.hook_event_name,
       session: data.session_id || null,
       error: data.error || null,
-      message: [data.last_assistant_message, data.error_details].filter(Boolean).join(' · '),
+      // What went wrong, in Claude Code's words. A turn that went well has nothing here: its
+      // reply is nobody else's business.
+      message: data.hook_event_name === 'StopFailure' ? [data.last_assistant_message, data.error_details].filter(Boolean).join(' · ').slice(0, 500) : '',
       // What the session runs with now, which may differ from its start flags: a mode
       // changed with Shift+Tab, and (read from the transcript) a model changed with /model.
       mode: data.permission_mode || null,
@@ -71,7 +80,7 @@ function hookSettings() {
     SessionStart: [{ hooks: [run] }],
     UserPromptSubmit: [{ hooks: [run] }],
     Stop: [{ hooks: [run] }],
-    StopFailure: [{ matcher: LIMIT_ERRORS, hooks: [run] }],
+    StopFailure: [{ matcher: FAILURES, hooks: [run] }],
   };
 }
 
@@ -165,8 +174,8 @@ const sameLine = (a, b) =>
   a.kind === b.kind && (a.kind === 'account' ? a.account.id === b.account.id : a.keys.some((k) => b.keys.some((x) => x.id === k.id)));
 
 function recentlyLimited(account, cfg) {
-  const r = state.load().accounts[account.id];
-  return Boolean(r && !r.ok && accounts.isLimitReason(r.reason) && Date.now() - r.at < cfg.accountRecheckMinutes * 60000);
+  const aside = accounts.setAside(account, cfg);
+  return Boolean(aside && aside.kind === 'limit');
 }
 
 // A group's keys that are still in use and not waiting out a cooldown. The gateway marks a
@@ -214,11 +223,53 @@ async function higherAccount(line, { bin, mode }) {
   return null;
 }
 
-// Whether the stopped turn really ran out of usage (and not, say, a passing rate limit).
+// What Claude Code and our gateway say when a turn ended because of the connection, a reply cut
+// off partway included (https://code.claude.com/docs/en/errors#the-response-above-may-be-incomplete).
+const CONNECTION_TEXT = /mid-response|before a response was produced|stopped arriving|part of the response never arrived|no internet connection|can't reach \w+ right now|secure connection/i;
+const lostConnection = (event) => CONNECTION_TEXT.test(event.message) || link.isConnectionText(event.message);
+
+// The addresses a session on this line needs: Anthropic for a Claude account (through the
+// proxy Claude Code is set to use, if any), and the gateway and the line's service otherwise.
+function neededFor(line, cfg) {
+  const service = (item) => {
+    const p = providers.of(item);
+    if (p.id === 'anthropic') return cfg.upstream;
+    if (p.id === 'openai') return line.kind === 'account' ? p.chatgptUpstream(cfg) : p.upstream(cfg);
+    return line.kind === 'account' ? require('./google-auth').codeAssist() : p.upstream(cfg);
+  };
+  const origin = (url) => new URL(url).origin;
+  if (line.kind === 'account' && !accounts.notClaude(line.account)) {
+    const proxy = process.env.https_proxy || process.env.HTTPS_PROXY || process.env.http_proxy || process.env.HTTP_PROXY;
+    try {
+      return [origin(proxy || cfg.upstream)];
+    } catch {
+      return [origin(cfg.upstream)];
+    }
+  }
+  return [`http://127.0.0.1:${cfg.port}`, ...new Set((line.kind === 'account' ? [line.account] : line.keys).map((i) => origin(service(i))))];
+}
+
+// The addresses to wait for before a session on this line could work: none when it could now.
+// The gateway is needed only by lines that go through it (keys work without it too, through
+// Claude Code's key helper), and with several services any one of them will do.
+async function missing(line, cfg) {
+  const [first, ...services] = neededFor(line, cfg);
+  if ((!services.length || line.kind === 'account') && !(await link.check(first)).ok) return [first];
+  if (!services.length) return [];
+  return (await Promise.all(services.map((o) => link.check(o)))).some((r) => r.ok) ? [] : services;
+}
+
+// Whether the stopped turn really ran out of usage, and not, say, hit a passing rate limit or
+// lost the connection. Resolves why, or null when the line is fine or there's no telling.
 async function confirmLimit(line, event, { cfg, bin }) {
   if (line.kind === 'account') {
     const r = await accounts.probe(line.account, bin);
-    return r.ok ? null : r.reason || event.message || 'its usage limit';
+    if (r.ok) return null;
+    if (['limit', 'blocked', 'signed-out'].includes(r.kind)) return r.reason;
+    // The check itself didn't work out. The turn's own message still counts, if it's clear.
+    if (r.kind === 'other' && accounts.isLimitReason(event.message)) return event.message;
+    log(`session: ${line.account.label}: the check says nothing about its usage (${r.reason})`);
+    return null;
   }
   // Without the gateway nothing marks a key used up as it fails, so test what's left.
   const fresh = freshKeys(line, cfg);
@@ -269,7 +320,8 @@ function transcriptModel(file) {
 }
 
 // Runs Claude Code once. Resolves { code } when it exits by itself, or { next, session,
-// why } after stopping it to move the conversation to another line.
+// why } after stopping it to move the conversation to another line, or to reopen it on the same
+// one after the connection was lost (`reconnected`).
 function runOnce(bin, args, env, ctx) {
   return new Promise((resolve) => {
     let started;
@@ -286,6 +338,7 @@ function runOnce(bin, args, env, ctx) {
     let transcript = null;
     let pending = null;
     let busy = false;
+    let again = false;
     let moving = false;
     let gone = false;
     let timer = null;
@@ -307,17 +360,60 @@ function runOnce(bin, args, env, ctx) {
     }
     if (ctx.line.kind === 'keys') lookTimer = setTimeout(lookUp, lookDelay());
 
+    // Waiting for the connection ends when you type, quit, or another failure takes its place.
+    let waiting = null;
+    const stopWaiting = () => {
+      if (waiting) waiting.abort();
+      waiting = null;
+    };
+
+    // The turn ended because of the connection. Once everything it needs can be reached again,
+    // the same conversation reopens on the same line and carries on. Once for each failure: if
+    // the reopened turn fails too, it's done again only when the connection was seen to be lost
+    // and come back, so a service that keeps breaking off never makes a loop.
+    async function reconnect() {
+      const failure = pending;
+      let away = await missing(ctx.line, ctx.cfg);
+      const wasAway = away.length > 0;
+      if (pending !== failure || moving || gone) return;
+      if (!away.length && ctx.reconnects.sinceTurn > 0) {
+        log('session: the connection works and the turn failed again; leaving the conversation as it is');
+        pending = null;
+        return;
+      }
+      log(`session: ${describe(ctx.line)}: the turn ended because of the connection${away.length ? '; waiting for it to come back' : ''}`);
+      while (away.length) {
+        const stop = new AbortController();
+        waiting = stop;
+        const how = await link.hold({ origins: away, ms: Infinity, signal: stop.signal });
+        if (how === 'gone' || pending !== failure || moving || gone) return;
+        away = await missing(ctx.line, ctx.cfg);
+      }
+      if (pending !== failure || moving || gone) return;
+      ctx.reconnects.sinceTurn += 1;
+      await move(ctx.line, { reconnected: wasAway ? 'back' : 'cut off' });
+    }
+
     async function recover() {
       if (busy || !pending || moving) return;
       busy = true;
       try {
+        if (!pending.why && (lostConnection(pending) || (await missing(ctx.line, ctx.cfg)).length)) {
+          if (pending) await reconnect();
+          return;
+        }
+        if (!pending) return;
+        if (pending.why && (await missing(ctx.line, ctx.cfg)).length) {
+          // Offline while waiting for usage: no line can be judged, so nothing moves.
+          timer = setTimeout(recover, recheckDelay());
+          return;
+        }
         if (!pending.why) {
           // First look: confirm it's a real limit, and find where to go, at the same time.
           const [why, next] = await Promise.all([confirmLimit(ctx.line, pending, ctx), findNext(ctx.line, ctx)]);
           if (!pending) return;
           if (!why) { pending = null; return; }
           pending.why = why;
-          if (ctx.line.kind === 'account') state.recordAccount(ctx.line.account.id, { ok: false, reason: why });
           log(`session: ${describe(ctx.line)} stopped (${why})`);
           if (next) return move(next);
         } else {
@@ -330,18 +426,24 @@ function runOnce(bin, args, env, ctx) {
         log(`session: recovery failed: ${err.message}`);
       } finally {
         busy = false;
+        // Another failure came in meanwhile: look at that one now.
+        if (again) {
+          again = false;
+          recover();
+        }
       }
     }
 
-    async function move(next, { up = false } = {}) {
+    async function move(next, { up = false, reconnected = false } = {}) {
       // If you quit Claude Code while the next line was being found, leave it closed.
       if (!session || gone) return;
       moving = true;
       clearInterval(poll);
       clearTimeout(timer);
       clearTimeout(lookTimer);
+      stopWaiting();
       await claude.stopInteractive(started);
-      resolve({ next, session, why: up ? null : pending.why, up, keep: { mode, model: transcript ? transcriptModel(transcript) : null } });
+      resolve({ next, session, why: up || reconnected ? null : pending.why, up, reconnected, keep: { mode, model: transcript ? transcriptModel(transcript) : null } });
     }
 
     const poll = setInterval(() => {
@@ -354,12 +456,16 @@ function runOnce(bin, args, env, ctx) {
           // session is moving again, so there's nothing to recover.
           pending = null;
           clearTimeout(timer);
+          stopWaiting();
+          if (e.event === 'Stop') ctx.reconnects.sinceTurn = 0;
           // A turn just ended, so nothing is cut off: go back up if an account has usage again.
           if (e.event === 'Stop' && upgrade && !moving && !config.load().pinned) move(upgrade, { up: true });
         } else if (e.event === 'StopFailure') {
-          pending = { at: e.at, error: e.error, message: e.message, why: null };
+          pending = { at: e.at, error: e.error, message: e.message || '', why: null };
           clearTimeout(timer);
-          recover();
+          stopWaiting();
+          if (busy) again = true;
+          else recover();
         }
       }
     }, 250);
@@ -367,6 +473,7 @@ function runOnce(bin, args, env, ctx) {
     started.exited.then((code) => {
       gone = true;
       clearTimeout(lookTimer);
+      stopWaiting();
       if (moving) return;
       clearInterval(poll);
       clearTimeout(timer);
@@ -386,6 +493,7 @@ async function run({ bin, args, cfg, mode, line, prepare }) {
   const events = path.join(dir, `${process.pid}.jsonl`);
   fs.writeFileSync(events, '');
   const moves = [];
+  const reconnects = { sinceTurn: 0 };
   let runArgs = args;
   try {
     for (;;) {
@@ -393,16 +501,25 @@ async function run({ bin, args, cfg, mode, line, prepare }) {
       if (!prepared) return 1;
       const fullArgs = claude.withoutRootBypass(withSettings(runArgs, { ...(prepared.settings || {}), hooks: hookSettings() }));
       const env = { ...prepared.env, CLAUDE_NONSTOP_EVENTS: events };
-      const result = await runOnce(bin, fullArgs, env, { events, line, cfg, bin, mode });
+      // What happened before this start is dealt with: read again, an old failure would look new.
+      fs.writeFileSync(events, '');
+      const result = await runOnce(bin, fullArgs, env, { events, line, cfg, bin, mode, reconnects });
       if (!result.next) return result.code;
       moves.push(Date.now());
       if (moves.filter((t) => Date.now() - t < 10 * 60000).length > 6) {
-        say('stopped moving the conversation: every line keeps running out. Check `claude-nonstop status`.');
+        say(result.reconnected
+          ? 'the connection keeps dropping, so this conversation is left where it is. When your internet is steady again, carry on with `claude --continue`.'
+          : 'stopped moving this conversation, because every account and key keeps running out. See when they are back with `claude-nonstop status`, then carry on with `claude --continue`.');
         return 1;
       }
-      if (result.up) say(`${describe(result.next)} has usage again, so this conversation moves back to it.`);
-      else say(`${describe(line)} reached its limit, so this conversation continues on ${describe(result.next)}.`);
-      log(`session: moving ${result.session} from ${describe(line)} to ${describe(result.next)}${result.up ? ' (back up)' : ''}`);
+      if (result.reconnected) say(result.reconnected === 'back' ? 'the connection is back, so this conversation carries on.' : 'the last reply was cut off, so this conversation carries on.');
+      else if (result.up) say(`${describe(result.next)} has usage again, so this conversation moves back to it.`);
+      else {
+        const kind = line.kind === 'account' ? accounts.kindOf(result.why) : 'limit';
+        const what = kind === 'signed-out' ? 'is signed out (sign in again in `claude-nonstop ui`)' : kind === 'blocked' ? "can't be used right now" : 'reached its limit';
+        say(`${describe(line)} ${what}, so this conversation continues on ${describe(result.next)}.`);
+      }
+      log(result.reconnected ? `session: reopening ${result.session} on ${describe(line)} after the connection was lost` : `session: moving ${result.session} from ${describe(line)} to ${describe(result.next)}${result.up ? ' (back up)' : ''}`);
       line = result.next;
       runArgs = resumeArgs(args, result.session, result.up ? null : CONTINUE_PROMPT, result.keep || {});
       if (result.keep && (result.keep.model || result.keep.mode)) log(`session: keeping ${[result.keep.model && `model ${result.keep.model}`, result.keep.mode && `permission mode ${result.keep.mode}`].filter(Boolean).join(' and ')}`);
@@ -412,4 +529,4 @@ async function run({ bin, args, cfg, mode, line, prepare }) {
   }
 }
 
-module.exports = { transcriptModel, run, hook, supervisable, resumeArgs, withSettings, parseArgs, hookSettings, findNext, CONTINUE_PROMPT };
+module.exports = { confirmLimit, lostConnection, neededFor, transcriptModel, run, hook, supervisable, resumeArgs, withSettings, parseArgs, hookSettings, findNext, CONTINUE_PROMPT };

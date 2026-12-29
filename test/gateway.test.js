@@ -126,14 +126,39 @@ test('passes through errors that are not the key\'s fault, without switching', a
   assert.equal(api.requests.length, 1);
 });
 
-test('says clearly when every key is used up', async () => {
-  useKeys('credit', 'invalid');
-  let r = await call(`${base}/v1/messages`, { method: 'POST', body: message(), headers: { 'x-api-key': token } });
+test('says what is wrong with each key, and calls it a billing problem only when credit ran out', async () => {
+  const send = (headers = {}) => call(`${base}/v1/messages`, { method: 'POST', body: message(), headers: { 'x-api-key': token, ...headers } });
+  useKeys('credit');
+  let r = await send();
   assert.equal(r.status, 402);
-  assert.match(JSON.parse(r.body).error.message, /no API key has credit.*sign in to Claude\.ai in the desktop app/, 'the desktop app hears how to use its subscription');
-  const ids = vault.load().keys.map((k) => k.id).join(',');
-  r = await call(`${base}/v1/messages`, { method: 'POST', body: message(), headers: { 'x-api-key': token, 'x-claude-nonstop-keys': ids } });
-  assert.match(JSON.parse(r.body).error.message, /every API key is used up/);
+  assert.equal(JSON.parse(r.body).error.type, 'billing_error');
+  assert.equal(JSON.parse(r.body).error.message, 'The key credit has no credit left. Add credit in the Anthropic Console.');
+  assert.equal(r.headers['x-should-retry'], 'false', 'sending it again would only fail again');
+  // Remembered, and said the same way without asking Anthropic again.
+  api.requests.length = 0;
+  r = await send({ 'x-claude-nonstop-keys': vault.load().keys[0].id });
+  assert.equal(r.status, 402);
+  assert.equal(api.requests.length, 0);
+  assert.match(JSON.parse(r.body).error.message, /has no credit left/);
+
+  useKeys('invalid');
+  r = await send();
+  assert.equal(r.status, 424);
+  assert.notEqual(JSON.parse(r.body).error.type, 'billing_error');
+  assert.equal(JSON.parse(r.body).error.message, "Anthropic didn't accept the key invalid. It may have been deleted or replaced. Add a new one in claude-nonstop.");
+  assert.equal(state.load().keys[vault.load().keys[0].id].verdict, 'refused');
+
+  useKeys('spend');
+  r = await send();
+  assert.match(JSON.parse(r.body).error.message, /The key spend reached its spending limit\. Raise the limit in the Anthropic Console\./);
+  assert.notEqual(JSON.parse(r.body).error.type, 'billing_error', "a limit somebody set isn't missing credit");
+
+  useKeys('invalid', 'credit');
+  r = await send();
+  assert.deepEqual(JSON.parse(r.body).error.message.split('\n'), [
+    'The key credit has no credit left. Add credit in the Anthropic Console.',
+    "Anthropic didn't accept the key invalid. It may have been deleted or replaced. Add a new one in claude-nonstop.",
+  ], 'one line for each, the most useful first');
 });
 
 test('lists models even while every key is set aside, so the desktop app can connect', async () => {

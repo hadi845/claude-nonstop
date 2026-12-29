@@ -20,11 +20,14 @@ At `a64a8bf`, 8 tests failed on this PC, and the suite took 132 s. All fixed, an
 ## Done
 
 - Base: specs in place, tests green on Windows.
+- **Part 1**: connection problems and honest messages. Behaviour in `native/spec/connection.md`. 36 new tests (`test/connection.test.js`, `test/reconnect.test.js`). Also run with the real Claude Code 2.1.332 and the VS Code extension's program 2.1.358 against a service that breaks: away for 5 s, 3 min and 6 min, and cut off partway, in `-p` mode, in a real terminal and in the extension's mode.
 
 ## Next
 
-- Part 1: connection problems and honest messages.
+- Part 2, step 1: live state.
 
 ## Untested
 
-- Nothing yet.
+- Codex, Cursor and the Claude desktop app aren't on this PC. Their waits come from Codex's source and Anthropic's documentation, not from running them.
+- Real sleep and real Wi-Fi changes. The parts that notice them are tested with a jumped clock and closed sockets.
+- macOS and Linux: only by CI.

@@ -23,6 +23,15 @@ function record(entry) {
   if (process.env.FAKE_CLAUDE_LOG) fs.appendFileSync(process.env.FAKE_CLAUDE_LOG, `${JSON.stringify(entry)}\n`);
 }
 
+// FAKE_CLAUDE_OFFLINE_FILE: while this file exists there is no connection, for checks as well.
+const offlineFile = process.env.FAKE_CLAUDE_OFFLINE_FILE;
+const offline = () => Boolean(offlineFile && fs.existsSync(offlineFile));
+if (args.includes('-p') && offline()) {
+  record({ kind: 'probe', account, offline: true });
+  process.stdout.write(`${JSON.stringify({ type: 'result', is_error: true, result: "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)" })}\n`);
+  process.exit(1);
+}
+
 if (args.includes('-p')) {
   const isLimited = limited.includes(account) || limited.includes('all');
   record({ kind: 'probe', account });
@@ -99,7 +108,23 @@ fire('SessionStart');
 // continues on its own (FAKE_CLAUDE_WAIT_MS later), unless it's stopped first.
 const hits = (process.env.FAKE_CLAUDE_HIT_LIMIT || '').split(',').filter(Boolean);
 const onKeys = Boolean(entry.env.ANTHROPIC_AUTH_TOKEN || settings.apiKeyHelper);
-if (hits.includes(onKeys ? 'keys' : account)) {
+// FAKE_CLAUDE_FAIL_TURNS: this many sessions in a row have their turn end with
+// FAKE_CLAUDE_FAIL_TEXT, then sit there, as Claude Code does. FAKE_CLAUDE_FAIL_TYPES_MS: the
+// person types something this much later.
+const failFile = process.env.FAKE_CLAUDE_FAIL_FILE;
+const failsLeft = failFile && fs.existsSync(failFile) ? Number(fs.readFileSync(failFile, 'utf8')) : 0;
+if (failsLeft > 0) {
+  fs.writeFileSync(failFile, String(failsLeft - 1));
+  process.on('SIGTERM', () => process.exit(143));
+  setTimeout(() => {
+    fire('StopFailure', { error: process.env.FAKE_CLAUDE_FAIL_ERROR || 'server_error', last_assistant_message: process.env.FAKE_CLAUDE_FAIL_TEXT });
+    if (process.env.FAKE_CLAUDE_FAIL_TYPES_MS) setTimeout(() => fire('UserPromptSubmit', { prompt: 'never mind' }), Number(process.env.FAKE_CLAUDE_FAIL_TYPES_MS));
+    setTimeout(() => {
+      record({ kind: 'left alone', account, session: sessionId });
+      process.exit(0);
+    }, Number(process.env.FAKE_CLAUDE_WAIT_MS || 4000));
+  }, 200);
+} else if (hits.includes(onKeys ? 'keys' : account)) {
   // Keys running out are written as 'keys': the fake API then answers that its 'spent' key is used up.
   if (limitedFile) fs.appendFileSync(limitedFile, `${onKeys ? 'keys' : account}\n`);
   process.on('SIGTERM', () => {

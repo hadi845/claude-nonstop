@@ -104,6 +104,9 @@ function forward(url, method, body, headers, { gzipRequest = false, timeoutMs } 
     child.on('error', (e) => finish({ error: e }));
 
     const out = new PassThrough();
+    // Whoever reads the reply hears about its errors too; one nobody reads must not end the gateway.
+    out.on('error', () => {});
+    child.stdin.on('error', () => {});
     const upstream = { destroy: () => { try { child.kill(); } catch { /* already gone */ } } };
     let headerDone = false;
     let buf = Buffer.alloc(0);
@@ -125,9 +128,11 @@ function forward(url, method, body, headers, { gzipRequest = false, timeoutMs } 
       finish({ res: out, upstream });
       if (rest.length) out.write(rest);
     });
-    child.stdout.on('end', () => out.end());
     child.on('close', (code) => {
-      if (!headerDone) finish({ error: new Error(`bridge exited (${code})${errBuf ? ': ' + errBuf.trim().slice(0, 300) : ''}`) });
+      // The helper ends well only when the reply did: anything else is a reply cut off.
+      if (headerDone && code === 0) out.end();
+      else if (headerDone) out.destroy(Object.assign(new Error('the connection was lost partway through the reply'), { code: 'ECONNRESET' }));
+      else finish({ error: new Error(`bridge exited (${code})${errBuf ? ': ' + errBuf.trim().slice(0, 300) : ''}`) });
     });
 
     try { child.stdin.write(JSON.stringify(descriptor)); child.stdin.end(); }

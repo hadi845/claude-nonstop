@@ -33,20 +33,24 @@ function advice(cfg = config.load(), s = state.load(), now = Date.now()) {
   const check = account && s.accounts[account.id];
   if (!check) return null;
   const onKeys = Boolean(s.desktop && s.desktop.kind !== 'account' && now - s.desktop.at < ON_KEYS_MS);
-  if (!check.ok && accounts.isLimitReason(check.reason)) {
+  if (!check.ok && accounts.isLimitReason(check.reason) && !(check.until && check.until <= now)) {
     // Already on API keys: there's nothing to switch. If those run out too, the page says so.
     if (onKeys) return null;
     const keyFree = relay.keyOrder(cfg, vault.load().keys).some((k) => !state.isCoolingDown(k.id, cfg.cooldownMinutes));
-    return { kind: keyFree ? 'to-keys' : 'wait', account: account.label, reason: check.reason };
+    return { kind: keyFree ? 'to-keys' : 'wait', account: account.label, reason: check.reason, until: check.until || null };
   }
   // "Switch back" only after the account was seen at its limit: an app you simply run on
   // API keys isn't nagged about an account it never left.
   return check.ok && onKeys && s.desktopLimitedAt ? { kind: 'to-account', account: account.label } : null;
 }
 
+// What happened, whether it passes by itself, and what to do if you'd rather not wait.
 function message(a) {
-  if (a.kind === 'to-keys') return `${a.account} reached its limit. To keep going in the Claude desktop app, switch it to the third-party option (your API keys) on its sign-in screen.`;
-  if (a.kind === 'wait') return `${a.account} reached its limit, and no API key has credit that covers Claude Code. The desktop app can carry on when the limit resets.`;
+  const { clock } = require('./causes');
+  const until = a.until && a.until > Date.now() ? clock(a.until) : null;
+  const limit = `${a.account} is at its limit${until ? ` until ${until}` : ''}`;
+  if (a.kind === 'to-keys') return `${limit}. The Claude desktop app works on it again then. To keep going now, pick the third-party option (your API keys) on its sign-in screen.`;
+  if (a.kind === 'wait') return `${limit}, and no API key can take over. The Claude desktop app works on it again then, so there's nothing you have to do. To keep going now, add credit to a key or add another one.`;
   return `${a.account} has usage again. Switch the Claude desktop app back to Claude.ai to stop spending API credit.`;
 }
 

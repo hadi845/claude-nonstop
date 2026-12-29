@@ -1076,20 +1076,31 @@ function accountState(a) {
   const c = a.lastCheck;
   if (!a.enabled) return { s: 'off', word: 'Paused', ready: false };
   if (login && login.loggedIn === false) return { s: 'dead', word: 'Not signed in', ready: false };
-  if (c && !c.ok && /limit/i.test(c.reason || '') && !/disabled|admin/i.test(c.reason || '')) return { s: 'warn', word: 'Limit reached', ready: false };
-  // Turned off by the account's organization, or a sign-in no longer accepted: not usable.
-  if (c && !c.ok && /disabled Claude subscription access|organization has disabled|ask your admin|not (allowed|permitted) to use Claude Code|sign-in refused|could not be refreshed/i.test(c.reason || '')) return { s: 'dead', word: 'Not usable', ready: false };
-  if (c && !c.ok) return { s: 'warn', word: 'Check failed', ready: true };
+  const p = a.problem;
+  if (p && p.kind === 'limit') return { s: 'warn', word: p.until ? `Back ${backAt(p.until)}` : 'At its limit', ready: false };
+  if (p && p.kind === 'signed-out') return { s: 'dead', word: 'Sign in again', ready: false };
+  // Turned off by the account's organization: not usable.
+  if (p && p.kind === 'blocked') return { s: 'dead', word: 'Not allowed', ready: false };
+  if (p) return { s: 'warn', word: 'Check failed', ready: true };
   return { s: c && c.ok ? 'ready' : '', word: c && c.ok ? 'Ready' : 'Not checked', ready: true };
 }
 
 function keyState(k) {
   const c = k.lastCheck;
   if (!k.enabled) return { s: 'off', word: 'Paused', ready: false };
-  if (c && c.verdict === 'used-up' && k.coolingDown) return { s: 'dead', word: c.scope === 'claude-code' ? 'No Claude Code credit' : 'Out of credit', ready: false };
-  if (c && c.verdict === 'keep') return { s: 'warn', word: 'Kept', ready: true };
+  if (k.problem && k.coolingDown) return { s: 'dead', word: c.scope === 'claude-code' ? 'No Claude Code credit' : { 'bad-key': 'Not accepted', 'spend-limit': 'At its spending limit', quota: 'Quota used up' }[k.problem.kind] || 'Out of credit', ready: false };
   if (c && c.verdict === 'ok') return { s: 'ready', word: 'Works', ready: true };
   return { s: '', word: 'Not tested', ready: true };
+}
+
+// "3:50 PM" today, "tomorrow 7:00 PM", "Fri 7:00 PM" or "Jan 8" after that.
+function backAt(at) {
+  const d = new Date(at);
+  const time = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  const days = Math.round((new Date(at).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 864e5);
+  if (days <= 0) return time;
+  if (days === 1) return `tomorrow ${time}`;
+  return days < 7 ? `${d.toLocaleDateString('en-US', { weekday: 'short' })} ${time}` : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
 
 const lineKey = (l) => `${l.type}:${l.item.id}`;
@@ -1193,16 +1204,16 @@ function renderAlerts() {
   for (const k of S.keys) {
     if (!k.enabled || keyState(k).s !== 'dead') continue;
     const left = Math.max(1, S.settings.cooldownMinutes - Math.round((Date.now() - k.lastCheck.at) / 60000));
-    const why = trimEnd(k.lastCheck.detail);
     const text = k.lastCheck.scope === 'claude-code'
       ? `${k.label}'s credit doesn't cover Claude Code: Anthropic answers "credit balance too low" to Claude Code's requests on it, the desktop app's included, though plain API requests go through. Buy credit that lists Claude Code under "Applies to" on your billing page. It's tried again in ${left} min.`
-      : `${k.label} is used up${why ? `: ${why}` : ''}. Top it up; it's tried again in ${left} min.`;
-    alerts.push({ tone: 'dead', text, acts: `<a class="btn" href="${BILLING_URL}" target="_blank" rel="noopener noreferrer">Top Up${icon('out')}</a><button class="btn" type="button" data-act="test-key" data-id="${esc(k.id)}" data-fk="alert-test:${esc(k.id)}">Test Now</button>` });
+      : `${k.problem.text} It's tried again by itself in ${left} min.`;
+    alerts.push({ tone: 'dead', text, acts: `${k.problem.kind === 'bad-key' ? '' : `<a class="btn" href="${BILLING_URL}" target="_blank" rel="noopener noreferrer">Top Up${icon('out')}</a>`}<button class="btn" type="button" data-act="test-key" data-id="${esc(k.id)}" data-fk="alert-test:${esc(k.id)}">Test Now</button>` });
   }
   // When to switch the desktop app between its Claude.ai account and API keys.
   if (S.desktopAdvice) alerts.unshift({ tone: S.desktopAdvice.kind === 'wait' ? 'dead' : 'warn', text: S.desktopAdvice.text });
   else if (desktopOnKeys() && S.keys.length && !relayOrder().some((l) => l.st.ready)) alerts.push({ tone: 'dead', text: 'The desktop app runs through this gateway, and no line in your order can take its requests right now. Add an account or a key, or sign in to Claude.ai in the desktop app.' });
   if (!S.keys.length) alerts.push({ tone: 'warn', text: 'No API keys yet. When every account hits its limit, sessions have nothing to fall back on.', acts: `<a class="btn" href="${KEYS_URL}" target="_blank" rel="noopener noreferrer">Get a Key${icon('out')}</a><button class="btn primary" type="button" data-act="add-key" data-fk="alert-add-key">Add a Key…</button>` });
+  if (S.connection && !S.connection.ok) alerts.unshift({ tone: 'off', text: S.connection.text });
   const list = $('#alerts');
   list.hidden = !alerts.length;
   list.innerHTML = alerts.map((a) => `<li class="row alert" data-tone="${a.tone}"><span class="alert-icon">${icon('alert')}</span><span class="row-text"><span class="alert-text">${esc(a.text)}</span></span>${a.acts ? `<span class="alert-acts">${a.acts}</span>` : ''}</li>`).join('');
@@ -1214,11 +1225,11 @@ function readoutFor(type, item) {
     const who = !login ? 'Checking sign-in…' : login.loggedIn ? login.email || 'Signed in' : login.loggedIn === false ? 'Signed out' : "Couldn't check sign-in";
     const c = item.lastCheck;
     const u = item.usage;
-    const why = c && !c.ok ? c.reason : u && u.error ? `Usage: ${u.error}` : '';
+    const why = item.problem ? item.problem.text : u && u.error ? `Usage: ${u.error}` : '';
     return { ident: esc(who), when: c ? `checked ${ago(c.at)}` : '', why, usage: u && u.text ? u.text : '', hot: Boolean(u && ((u.session && u.session.pct >= 90) || (u.week && u.week.pct >= 90))) };
   }
   const c = item.lastCheck;
-  const why = c && c.verdict !== 'ok' ? trimEnd(c.detail) || (c.status ? `HTTP ${c.status}` : 'No answer') : '';
+  const why = item.problem ? item.problem.text : c && c.verdict === 'keep' ? trimEnd(c.detail) : '';
   return { ident: `<span class="mono">${esc(item.masked)}</span>`, when: c ? `tested ${ago(c.at)}` : '', why };
 }
 
@@ -2493,12 +2504,15 @@ function feedText(e) {
     return k ? `${k.label} (API key)` : 'a line';
   };
   switch (e.type) {
-    case 'request': return { tone: e.status >= 400 ? 'warn' : 'pulse', html: `<b>${esc(e.label)}</b> served ${e.count > 1 ? `<span class="num">${e.count}</span> requests` : 'a request'}${e.status >= 400 ? ` (HTTP ${e.status})` : ''}` };
-    case 'switch': return { tone: 'warn', html: `<b>${esc(e.label)}</b> ${e.accountId ? 'is unavailable' : 'ran out'}${e.detail ? `: ${esc(trimEnd(e.detail))}` : ''}. Moved to the next line.` };
-    case 'exhausted': return { tone: 'dead', html: '<b>Every API key is used up.</b> Top one up or add another.' };
+    case 'request': if (e.status >= 400) return { tone: 'warn', html: e.status >= 500 ? `<b>${esc(e.label)}</b>: the service is having problems (error ${e.status}). It's not your account.` : `<b>${esc(e.label)}</b>: the service turned a request down (error ${e.status}).` }; return { tone: e.status >= 400 ? 'warn' : 'pulse', html: `<b>${esc(e.label)}</b> served ${e.count > 1 ? `<span class="num">${e.count}</span> requests` : 'a request'}` };
+    case 'switch': return { tone: 'warn', html: `${esc(e.text || `${e.label} couldn't answer.`)} Moved to the next line.` };
+    case 'exhausted': return { tone: 'dead', html: `<b>No account or key could answer.</b> ${esc(String(e.message || '').replace(/\n/g, ' '))}` };
+    case 'connection':
+      if (e.state === 'back') return { tone: 'ready', html: e.kind === 'service' ? `<b>${esc(e.service)} can be reached again.</b> Everything that waited went out.` : '<b>Back online.</b> Everything that waited went out.' };
+      return { tone: 'off', html: e.kind === 'service' ? `<b>Can't reach ${esc(e.service)} right now</b>, though your internet works. Requests wait and go out when it answers.` : "<b>No internet connection.</b> Requests wait and go out when you're back online." };
     case 'current': return { tone: 'energy', html: `New session on <b>${esc(String(e.label).replace(/^API key: /, ''))}</b>` };
     case 'pin': return { tone: 'energy', html: e.pinType ? `Cable plugged into <b>${esc(byId(e.id))}</b>` : 'Back to <b>automatic</b>' };
-    case 'check': return { tone: e.verdict === 'ok' ? 'ready' : e.verdict === 'used-up' ? 'dead' : 'warn', html: `Tested <b>${esc(e.label)}</b>: ${e.verdict === 'ok' ? 'works' : e.verdict === 'used-up' ? 'used up' : 'kept'}` };
+    case 'check': return { tone: e.verdict === 'ok' ? 'ready' : e.verdict === 'keep' ? 'warn' : 'dead', html: `Tested <b>${esc(e.label)}</b>. ${esc(e.text || '')}` };
     default: return null;
   }
 }
@@ -2558,8 +2572,9 @@ function connectEvents() {
       logo.pulse();
     } else {
       scheduleRefresh();
-      if (e.type === 'switch') toast(`${e.label} ${e.accountId ? 'reached its limit' : 'ran out'}, so the gateway moved to the next line.`);
-      if (e.type === 'exhausted') toast('Every API key is used up. Top one up or add another.', true);
+      if (e.type === 'switch') toast(`${e.text || `${e.label} couldn't answer.`} Moved to the next line.`);
+      if (e.type === 'exhausted') toast(String(e.message || '').replace(/\n/g, ' '), true);
+      if (e.type === 'connection') toast(e.state === 'back' ? (e.kind === 'service' ? `${e.service} can be reached again.` : 'Back online.') : e.kind === 'service' ? `Can't reach ${e.service} right now. Requests wait for it.` : "No internet connection. Requests wait until you're back online.");
     }
   };
 }
@@ -3313,7 +3328,7 @@ const actions = {
   'check-account': (id) => withBusy(id, async () => {
     const r = await api('POST', `/api/accounts/${id}/check`);
     await refresh();
-    toast(r.ok ? 'That account has usage left.' : r.reason);
+    toast(r.text);
   }),
   'login-account': async (id) => {
     const r = await api('POST', `/api/accounts/${id}/login`);
@@ -3380,7 +3395,7 @@ const actions = {
   'test-key': (id) => withBusy(id, async () => {
     const r = await api('POST', `/api/keys/${id}/check`);
     await refresh();
-    toast(r.verdict === 'ok' ? 'That key works.' : r.verdict === 'used-up' ? `Used up: ${r.detail || `HTTP ${r.status}`}` : `Kept: ${r.detail || (r.status ? `HTTP ${r.status}` : 'no answer')}`);
+    toast(r.text);
   }),
   'check-all-keys': () => withBusy('all-keys', async () => {
     await api('POST', '/api/keys/check-all');
@@ -3492,7 +3507,7 @@ document.addEventListener('submit', async (event) => {
       const r = await api('POST', '/api/keys', { label: data.label, key: data.key });
       await closeSheet();
       await refresh();
-      toast(r.check.verdict === 'ok' ? 'Key saved, and it works.' : r.check.verdict === 'used-up' ? `Key saved, but it's used up: ${r.check.detail || `HTTP ${r.check.status}`}` : `Key saved. The test said: ${r.check.detail || (r.check.status ? `HTTP ${r.check.status}` : 'no answer')}`);
+      toast(r.check.verdict === 'ok' ? 'Key saved, and it works.' : `Key saved. ${r.check.text}`);
     } else if (kind === 'add-connector') {
       if (!String(data.name || '').trim()) { sheetError('Give the connector a name, like Linear or Notion.'); return; }
       submit.innerHTML = `${SPINNER}Checking…`;

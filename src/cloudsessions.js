@@ -53,7 +53,7 @@ async function connect(account) {
   try {
     org = JSON.parse(profile.body).organization.uuid;
   } catch {}
-  if (!org) throw new Error(`${account.label}: couldn't read the account's organization (HTTP ${profile.status})`);
+  if (!org) throw new Error(`${account.label}: ${require('./causes').plain(profile.offline ? { offline: true } : `HTTP ${profile.status}`, 'Anthropic')}`);
   const headers = { ...base, 'x-organization-uuid': org };
   const get = async (p) => {
     for (let attempt = 0; ; attempt++) {
@@ -63,8 +63,9 @@ async function connect(account) {
         await new Promise((done) => setTimeout(done, 1000 * 2 ** attempt));
         continue;
       }
-      if (r.status === 429) throw new Error(`${account.label}: Anthropic is turning away reads of this account's cloud sessions for now (HTTP 429). Nothing was lost; try again in a few minutes`);
-      throw new Error(`${account.label}: ${p.split('?')[0]} answered HTTP ${r.status}`);
+      if (r.status === 429) throw new Error(`${account.label}: Anthropic is turning away reads of this account's cloud sessions for now. Nothing was lost; try again in a few minutes`);
+      log(`imports: ${account.label}: ${p.split('?')[0]} answered ${r.status || r.body}`);
+      throw new Error(`${account.label}: ${require('./causes').plain(r.offline ? { offline: true } : `HTTP ${r.status}`, 'Anthropic')}`);
     }
   };
   return { get };

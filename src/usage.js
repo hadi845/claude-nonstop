@@ -53,6 +53,15 @@ function readCredentials(account) {
   }
 }
 
+// When an account's sign-in file last changed (ms): 0 when there's none, or it's in a keychain.
+function credentialsChangedAt(account) {
+  try {
+    return fs.statSync(path.join(configDirOf(account) || path.join(os.homedir(), '.claude'), '.credentials.json')).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
 // Reset times come with microseconds, which Date can't read; milliseconds are plenty.
 const when = (iso) => (iso ? Date.parse(String(iso).replace(/(\.\d{3})\d+/, '$1')) || null : null);
 const window = (v) => (v && typeof v.utilization === 'number' ? { pct: Math.max(0, Math.min(100, Math.round(v.utilization))), resetsAt: when(v.resets_at) } : null);
@@ -115,8 +124,13 @@ async function refresh(account, cfg = config.load()) {
   } catch (err) {
     return keep(err.message);
   }
+  // Offline: the numbers stay as they are, and there's nothing to say about the account.
+  if (r.offline) {
+    log(`usage: ${account.label}: couldn't ask (${r.body})`);
+    return before;
+  }
   if (r.status === 401) return keep('sign-in no longer accepted; sign in again');
-  if (r.status !== 200) return keep(`HTTP ${r.status}`);
+  if (r.status !== 200) return keep(r.status >= 500 ? `Anthropic is having problems (error ${r.status}); the numbers are from before` : `Anthropic didn't give the numbers (error ${r.status})`);
   let parsed;
   try {
     parsed = parse(r.body);
@@ -144,4 +158,4 @@ function start() {
   refreshAll();
 }
 
-module.exports = { keychainService, readCredentials, parse, describe, refresh, refreshAll, start };
+module.exports = { credentialsChangedAt, keychainService, readCredentials, parse, describe, refresh, refreshAll, start };
