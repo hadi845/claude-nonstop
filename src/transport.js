@@ -62,14 +62,16 @@ function track(entry) {
   };
 }
 
-function once(target, method, body, headers, { stream }) {
+function once(target, method, body, headers, { stream, signal }) {
   return new Promise((resolve) => {
     let connecting = null;
     let answering = null;
     let untrack = () => {};
+    const cancel = () => upstream.destroy(failed('ABORTED', 'the client left before the answer'));
     const finish = (value) => {
       clearTimeout(connecting);
       clearTimeout(answering);
+      if (signal) signal.removeEventListener('abort', cancel);
       resolve(value);
     };
     const upstream = (target.protocol === 'https:' ? https : http).request(target, { method, headers, agent: agents[target.protocol] }, (res) => {
@@ -94,12 +96,15 @@ function once(target, method, body, headers, { stream }) {
     });
     upstream.on('error', (error) => finish({ error, reused: upstream.reusedSocket }));
     upstream.on('close', () => untrack());
+    // Nobody waits for the answer any more: it isn't worth anybody's usage.
+    if (signal) signal.addEventListener('abort', cancel, { once: true });
     upstream.end(body.length ? body : undefined);
   });
 }
 
-// Sends one request. Resolves { res, upstream } when an answer starts, or { error }.
-async function forward(url, method, body, headers, { stream = false } = {}) {
+// Sends one request. Resolves { res, upstream } when an answer starts, or { error }. `signal`
+// cancels it while there's no answer yet; after that, whoever reads the answer does.
+async function forward(url, method, body, headers, { stream = false, signal = null } = {}) {
   let target;
   try {
     target = new URL(url);
@@ -108,12 +113,13 @@ async function forward(url, method, body, headers, { stream = false } = {}) {
   }
   if (!agents[target.protocol]) return { error: new Error(`Unsupported protocol: ${target.protocol}`) };
   dropIdle({ olderThanMs: REUSE_MS });
-  let r = await once(target, method, body, headers, { stream });
-  if (r.error) {
+  if (signal && signal.aborted) return { error: failed('ABORTED', 'the client left') };
+  let r = await once(target, method, body, headers, { stream, signal });
+  if (r.error && r.error.code !== 'ABORTED') {
     // The other kept connections are likely just as dead.
     dropIdle();
     // A kept connection the service had closed meanwhile: not a problem, just a new one needed.
-    if (r.reused && ['ECONNRESET', 'EPIPE', 'ECONNABORTED'].includes(r.error.code)) r = await once(target, method, body, headers, { stream });
+    if (r.reused && ['ECONNRESET', 'EPIPE', 'ECONNABORTED'].includes(r.error.code)) r = await once(target, method, body, headers, { stream, signal });
   }
   return r;
 }

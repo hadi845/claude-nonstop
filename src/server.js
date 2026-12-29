@@ -25,6 +25,8 @@ const gateway = require('./gateway');
 const ui = require('./ui');
 const events = require('./events');
 const checks = require('./checks');
+const live = require('./live');
+const { watchFile } = require('./watch');
 const hostsfile = require('./hostsfile');
 const tls = require('./tls');
 const { FRIENDLY_HOST, allowShortNames, hostAllowed, isShortName, isLoopback } = require('./hosts');
@@ -96,6 +98,7 @@ function createContext() {
 }
 
 function createServer(ctx, tlsOptions = null) {
+  live.start(ctx);
   const onRequest = (req, res) => {
     const fail = (err) => {
       log(`server error: ${err && err.stack ? err.stack : err}`);
@@ -121,6 +124,15 @@ function createServer(ctx, tlsOptions = null) {
       const body = JSON.stringify({ name: 'claude-nonstop', version: pkg.version, pid: process.pid });
       res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) });
       res.end(body);
+      return;
+    }
+    if (url === '/hook' && req.method === 'POST') {
+      // An event of a Claude Code session, for the notch. Its token opens nothing else.
+      if (!gateway.sameToken(String(req.headers.authorization || '').replace(/^Bearer\s+/i, ''), ctx.current().vault.hookToken)) {
+        gateway.sendError(res, 401, 'authentication_error', 'claude-nonstop: this is for the hooks claude-nonstop sets up itself.');
+        return;
+      }
+      live.hook(req, res);
       return;
     }
     if (url.startsWith('/oauth/callback')) {
@@ -218,6 +230,9 @@ async function serve({ port } = {}) {
   }
   const startedAt = new Date().toISOString();
   let uiUrl = '';
+  // Where the notch finds this gateway. Readable by this user only.
+  const forNotch = () => writeJson(paths.NOTCH, { port: mainPort, token: ctx.current().vault.notchToken, pid: process.pid });
+  forNotch();
   const publish = () => {
     const short = hostsfile.mapped();
     allowShortNames(short);
@@ -247,15 +262,26 @@ async function serve({ port } = {}) {
     }
   }
   ssh.reconcile(ctx.current().cfg);
-  fs.watchFile(paths.CONFIG, { interval: 3000 }, () => ssh.reconcile(config.load()));
-  // Setup may add the short names while the server runs; pick them up when it does.
-  fs.watchFile(hostsfile.hostsPath(), { interval: 5000 }, publish);
+  // Files other processes change (the CLI, setup) are watched, never looked at on a timer.
+  const watched = [
+    watchFile(paths.CONFIG, () => {
+      ssh.reconcile(config.load());
+      live.changed();
+    }),
+    // Setup may add the short names while the server runs; pick them up when it does.
+    watchFile(hostsfile.hostsPath(), publish),
+    // Tokens change with a reset.
+    watchFile(paths.VAULT, () => {
+      ctx.invalidate();
+      forNotch();
+    }),
+  ];
 
   // Sessions are started by the CLI in other processes; they record the line they chose in
   // state.json, which is watched here so the web UI hears about every new session live.
   let lastCurrent = state.load().current;
   let lastInUse = (state.load().inUse || {}).line;
-  fs.watchFile(paths.STATE, { interval: 1500 }, () => {
+  watched.push(watchFile(paths.STATE, () => {
     const s = state.load();
     const now = s.current;
     if (now && now !== lastCurrent) events.emit('current', { label: now });
@@ -264,7 +290,10 @@ async function serve({ port } = {}) {
     const inUse = (s.inUse || {}).line;
     if (inUse && inUse !== lastInUse) events.emit('in-use', { line: inUse });
     lastInUse = inUse;
-  });
+    live.changed();
+  }));
+  // A watch can miss a change (on a network drive, say): look once when a page or the notch opens.
+  ctx.lookAgain = () => watched.forEach((w) => w.look());
 
   // Find out where every account and key stands. The gateway starts at login, so give the
   // network a few seconds to come up first.
@@ -288,6 +317,7 @@ async function serve({ port } = {}) {
   const stop = (code = 0) => {
     const info = readJson(paths.SERVER, null);
     if (info && info.pid === process.pid) fs.rmSync(paths.SERVER, { force: true });
+    for (const w of watched) w.close();
     for (const server of servers) server.close();
     require('./ssh').stopAll();
     process.exit(code);

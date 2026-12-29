@@ -97,18 +97,32 @@ async function tick({ notifier = notify } = {}) {
   return now;
 }
 
-// Runs in the gateway: a look now and then, and right after any account check finishes.
+// Runs in the gateway. It looks when something happened that could change the advice: a check
+// or usage numbers came in, a request went out (at most once a minute then), the account's
+// limit ends. In between nothing changes, so there's nothing to look for.
 function start() {
   let running = false;
+  let lookedAt = 0;
+  let timer = null;
   const look = () => {
     if (running) return;
     running = true;
+    lookedAt = Date.now();
     tick()
       .catch((err) => log(`desktop app: advice failed: ${err.message}`))
-      .finally(() => (running = false));
+      .finally(() => {
+        running = false;
+        // One timer, for the moment the limit ends.
+        const until = (state.load().desktopAdvice || {}).until;
+        clearTimeout(timer);
+        if (until > Date.now()) timer = setTimeout(look, Math.min(until - Date.now() + 1000, 2 ** 31 - 1)).unref();
+      });
   };
-  setInterval(look, Math.min(checkEvery(), 60000)).unref();
-  events.bus.on('event', (e) => e.type === 'checks' && !e.checking && setTimeout(look, 500).unref());
+  const soon = () => setTimeout(look, 500).unref();
+  events.bus.on('event', (e) => {
+    if ((e.type === 'checks' && !e.checking) || e.type === 'usage' || e.type === 'exhausted') soon();
+    else if (e.type === 'request' && Date.now() - lookedAt > Math.min(checkEvery(), 60000)) soon();
+  });
   look();
 }
 

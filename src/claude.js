@@ -227,6 +227,26 @@ async function version(bin) {
   return m ? m.slice(1).map(Number) : null;
 }
 
+// The same, remembered until the program changes, so starting a session doesn't wait for it.
+async function knownVersion(bin) {
+  const { readJson, writeJson } = require('./files');
+  const file = path.join(paths.HOME, 'claude-version.json');
+  let mark;
+  try {
+    const s = fs.statSync(bin);
+    mark = `${bin}|${s.mtimeMs}|${s.size}`;
+  } catch {
+    return null;
+  }
+  const saved = readJson(file, null);
+  if (saved && saved.mark === mark && Array.isArray(saved.version)) return saved.version;
+  const v = await version(bin);
+  try {
+    if (v) writeJson(file, { mark, version: v });
+  } catch {}
+  return v;
+}
+
 function atLeast(v, min = MIN_VERSION) {
   for (let i = 0; i < 3; i++) if (v[i] !== min[i]) return v[i] > min[i];
   return true;
@@ -260,4 +280,4 @@ function withoutRootBypass(args) {
   return ['--permission-mode', mode, ...out];
 }
 
-module.exports = { findClaude, command, runInteractive, spawnInteractive, stopInteractive, start, capture, version, atLeast, withoutRootBypass, isRoot, MIN_VERSION };
+module.exports = { findClaude, command, runInteractive, spawnInteractive, stopInteractive, start, capture, version, knownVersion, atLeast, withoutRootBypass, isRoot, MIN_VERSION };

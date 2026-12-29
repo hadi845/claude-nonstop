@@ -30,6 +30,7 @@ const providers = require('./providers');
 const translate = require('./translate');
 const relay = require('./relay');
 const events = require('./events');
+const live = require('./live');
 const state = require('./state');
 const accounts = require('./accounts');
 const usage = require('./usage');
@@ -634,13 +635,14 @@ function giveUp(res, inbound, causes, { found = null, empty = null } = {}) {
 }
 
 // Sends a request until it's answered, waiting while the services it needs can't be reached.
-// `attempt` tries it once and returns { sent: true }, or { causes } saying why it wasn't.
+// `attempt` tries it once and returns { sent: true }, or { causes } saying why it wasn't. It
+// gets a signal that aborts when the client goes away.
 async function sendOrWait(res, inbound, { ms, attempt, empty }) {
   const until = Date.now() + ms;
   const left = leaving(res);
   let found = null;
   for (let again = 0; ; again++) {
-    const { sent, causes } = await attempt();
+    const { sent, causes } = await attempt(left);
     if (sent || left.aborted) return;
     const cut = causes.filter((c) => c.kind === 'connection');
     if (!cut.length) {
@@ -671,9 +673,10 @@ async function sendOrWait(res, inbound, { ms, attempt, empty }) {
 async function passthrough(cfg, req, res, body) {
   const origin = originOf(cfg.upstream);
   const stream = /"stream"\s*:\s*true/.test(body.subarray(0, 4096).toString('latin1')) || /"stream"\s*:\s*true/.test(body.subarray(-4096).toString('latin1'));
-  const attempt = async () => {
+  const attempt = async (signal) => {
     const away = (error) => ({ causes: [{ kind: 'connection', label: 'Claude.ai', provider: 'Anthropic', origin, error }] });
-    const { res: upRes, upstream, error } = await forward(`${cfg.upstream}${req.url}`, req.method, body, passthroughHeaders(req.headers, body.length), { stream });
+    const { res: upRes, upstream, error } = await forward(`${cfg.upstream}${req.url}`, req.method, body, passthroughHeaders(req.headers, body.length), { stream, signal });
+    if (signal.aborted) return { sent: true };
     if (error) {
       log(`gateway: upstream connection failed: ${error.message}`);
       return away(error);
@@ -696,7 +699,7 @@ function cutOff(res) {
 //   'gone'   the client left
 //   'cut'    the connection to the service died partway; the client's was closed to say so
 //   'again'  it died before the client had anything, so the request can be sent again
-function pipe(res, upRes, upstream) {
+function pipe(res, upRes, upstream, flight = null) {
   return new Promise((resolve) => {
     if (res.destroyed || res.headersSent) {
       upstream.destroy();
@@ -726,6 +729,7 @@ function pipe(res, upRes, upstream) {
     upRes.on('data', (chunk) => {
       if (over) return;
       start();
+      if (flight) flight.chunk(chunk);
       if (!res.write(chunk)) {
         upRes.pause();
         res.once('drain', () => upRes.resume());
@@ -758,8 +762,8 @@ const unreadable = (service) => `${service} sent an answer that couldn't be read
 // Hands a service's answer to the client in the client's own format. Same format and the
 // same streaming either side: the bytes go through untouched. Otherwise the answer is read
 // (whole, or event by event) and written again as the client asked. Resolves like pipe().
-async function deliver(res, upRes, upstream, { inbound, wire, clientStream, upstreamStream, model, includeUsage, toolKinds = {}, service = 'The service' }) {
-  if (inbound === wire && clientStream === upstreamStream) return pipe(res, upRes, upstream);
+async function deliver(res, upRes, upstream, { inbound, wire, clientStream, upstreamStream, model, includeUsage, toolKinds = {}, service = 'The service', flight = null }) {
+  if (inbound === wire && clientStream === upstreamStream) return pipe(res, upRes, upstream, flight);
   if (res.destroyed || res.headersSent) {
     upstream.destroy();
     return 'gone';
@@ -809,6 +813,7 @@ async function deliver(res, upRes, upstream, { inbound, wire, clientStream, upst
       upRes.on('data', (chunk) => {
         for (const event of read(chunk)) {
           if (event.type === 'stop' || event.type === 'error') ended = true;
+          if (flight && event.type === 'tool_start') flight.tool();
           take(event);
         }
       });
@@ -957,11 +962,18 @@ async function handle(req, res, ctx) {
     // How the client declared each tool, so the answer's tool calls go back the same way.
     toolKinds: inbound === 'responses' ? translate.FORMATS.responses.toolKinds(parsed) : {},
   };
-  await sendOrWait(res, inbound, {
-    ms: holdMs(req, client, clientStream),
-    attempt: () => walk(req, res, ctx, job),
-    empty: emptyReason(req, cfg, vault),
-  });
+  // For the notch: this client is busy until its request is answered. A request with tools is
+  // the conversation itself; one without is something small on the side.
+  job.flight = live.flight(req, { client, main: Boolean((parsed.tools || []).length) });
+  try {
+    await sendOrWait(res, inbound, {
+      ms: holdMs(req, client, clientStream),
+      attempt: (signal) => walk(req, res, ctx, job, signal),
+      empty: emptyReason(req, cfg, vault),
+    });
+  } finally {
+    job.flight.end({ ok: res.statusCode < 400 && res.writableEnded, left: !res.writableEnded && res.destroyed });
+  }
 }
 
 // What to say when there was no line to try at all.
@@ -980,7 +992,7 @@ function linesFor(req, cfg, vault, desktop) {
 
 // Tries a request once on each line until one answers. Resolves { sent: true }, or { causes }
 // with why each line couldn't.
-async function walk(req, res, ctx, job) {
+async function walk(req, res, ctx, job, signal) {
   const { inbound, json, parsed, body, desktop, client, clientStream, requested, toolKinds } = job;
   const { cfg, vault } = ctx.current();
   const causes = [];
@@ -1161,7 +1173,12 @@ async function walk(req, res, ctx, job) {
       }
       const r = viaBridge
         ? await bridge.forward(url, 'POST', outBody, headers, { gzipRequest: false })
-        : await forward(url, 'POST', outBody, headers, { stream: upstreamStream });
+        : await forward(url, 'POST', outBody, headers, { stream: upstreamStream, signal });
+      if (signal.aborted) {
+        if (r.upstream) r.upstream.destroy();
+        log(`gateway: ${label}: the client left before the answer; the request was cancelled`);
+        return sent;
+      }
       if (r.error) {
         // This service can't be reached right now; another line may be on another one.
         log(`gateway: ${label}: couldn't reach ${origin} (${r.error.message}); trying the next line`);
@@ -1390,7 +1407,7 @@ async function walk(req, res, ctx, job) {
     events.emit('request', { ...ref, status, path: req.url });
     const sentModel = gemini ? geminiModel : chatgpt ? chatgptModel : model;
     log(`gateway: ${inbound} request went out on ${line.kind === 'key' ? `API key "${label}"` : label}${sentModel !== requested ? ` as ${sentModel}` : ''} (HTTP ${status})`);
-    const how = await deliver(res, upRes, upstream, { inbound, wire, clientStream, upstreamStream, model: requested || model, includeUsage: Boolean(parsed.includeUsage), toolKinds, service: provider.name });
+    const how = await deliver(res, upRes, upstream, { inbound, wire, clientStream, upstreamStream, model: requested || model, includeUsage: Boolean(parsed.includeUsage), toolKinds, service: provider.name, flight: job.flight });
     if (how !== 'again') return sent;
     // The connection died before anything was passed on: the same line, once it's back.
     log(`gateway: ${label}: the connection to ${origin} was lost before the reply; sending it again`);
@@ -1476,10 +1493,10 @@ async function rawAnthropic(req, res, ctx, body, desktop) {
   const all = linesFor(req, now, keysNow, desktop);
   const claude = all.filter((l) => providers.of(l.item).id === 'anthropic');
   const empty = all.length && !claude.length ? 'This needs a Claude account or a Claude API key, and none is switched on. Add one in claude-nonstop.' : emptyReason(req, now, keysNow);
-  await sendOrWait(res, 'messages', { ms, attempt: () => walkRaw(req, res, ctx, body, desktop), empty });
+  await sendOrWait(res, 'messages', { ms, attempt: (signal) => walkRaw(req, res, ctx, body, desktop, signal), empty });
 }
 
-async function walkRaw(req, res, ctx, body, desktop) {
+async function walkRaw(req, res, ctx, body, desktop, signal) {
   const { cfg, vault } = ctx.current();
   const origin = originOf(cfg.upstream);
   const causes = [];
@@ -1504,7 +1521,8 @@ async function walkRaw(req, res, ctx, body, desktop) {
       outBody = asPlainApiBody(body);
       headers = claudeKeyHeaders(req.headers, true, item.key, outBody.length);
     }
-    const { res: upRes, upstream, error } = await forward(`${cfg.upstream}${req.url}`, req.method, outBody, headers);
+    const { res: upRes, upstream, error } = await forward(`${cfg.upstream}${req.url}`, req.method, outBody, headers, { signal });
+    if (signal.aborted) return { sent: true };
     if (error) {
       // Every line here is on the same service, so the others couldn't reach it either.
       log(`gateway: ${item.label}: couldn't reach ${origin} (${error.message})`);

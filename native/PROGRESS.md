@@ -22,9 +22,11 @@ At `a64a8bf`, 8 tests failed on this PC, and the suite took 132 s. All fixed, an
 - Base: specs in place, tests green on Windows.
 - **Part 1**: connection problems and honest messages. Behaviour in `native/spec/connection.md`. 36 new tests (`test/connection.test.js`, `test/reconnect.test.js`). Also run with the real Claude Code 2.1.332 and the VS Code extension's program 2.1.358 against a service that breaks: away for 5 s, 3 min and 6 min, and cut off partway, in `-p` mode, in a real terminal and in the extension's mode.
 
+- **Step 1**: live state (`src/live.js`), hooks, tokens, stream, settings, one-time app links. No file is checked on a timer any more (`src/watch.js`); a test starts the real gateway and counts. Tried with the real Claude Code 2.1.332 in a terminal: thinking, idle, and Esc.
+
 ## Next
 
-- Part 2, step 1: live state.
+- Step 2: the closed notch on Windows. Rust isn't installed on this PC yet.
 
 ## Untested
 

@@ -35,7 +35,8 @@ const state = require('./state');
 const claude = require('./claude');
 const link = require('./link');
 const providers = require('./providers');
-const { log, ensureHome } = require('./files');
+const { log, ensureHome, readJson } = require('./files');
+const { watchFile } = require('./watch');
 
 const CONTINUE_PROMPT = 'Continue where you left off.';
 // Claude Code's names for the failures worth a look. An API key without credit comes as
@@ -74,14 +75,60 @@ async function hook() {
   return 0;
 }
 
-function hookSettings() {
+// The events the notch shows (live.js), sent straight to the gateway by Claude Code itself: no
+// process is started for them, and Claude Code waits about a millisecond for each. Each with
+// the first Claude Code version that knows it: an older one stops at every start to complain
+// about a setting it doesn't know (seen with 2.1.332 and Interrupt).
+const LIVE_EVENTS = {
+  UserPromptSubmit: claude.MIN_VERSION,
+  PreToolUse: claude.MIN_VERSION,
+  PermissionRequest: claude.MIN_VERSION,
+  PostToolBatch: claude.MIN_VERSION,
+  Stop: claude.MIN_VERSION,
+  Interrupt: [2, 1, 335],
+  StopFailure: claude.MIN_VERSION,
+  SessionEnd: claude.MIN_VERSION,
+};
+
+// Why this session's events can't be sent to the gateway that way, or null when they can.
+// Without a gateway to answer, or where the person's settings allow only certain addresses,
+// Claude Code would show a "hook failed" note at every tool call.
+function liveHooksOff(cfg, { cwd = process.cwd() } = {}) {
+  const url = `http://127.0.0.1:${cfg.port}/hook`;
+  const main = accounts.mainConfigDir();
+  const managed = process.platform === 'win32' ? 'C:\\Program Files\\ClaudeCode' : process.platform === 'darwin' ? '/Library/Application Support/ClaudeCode' : '/etc/claude-code';
+  const files = [path.join(main, 'settings.json'), path.join(main, 'settings.local.json'), path.join(cwd, '.claude', 'settings.json'), path.join(cwd, '.claude', 'settings.local.json'), path.join(managed, 'managed-settings.json')];
+  const all = files.map((f) => readJson(f, null)).filter((j) => j && typeof j === 'object');
+  const lists = (name) => all.map((j) => j[name]).filter(Array.isArray);
+  // "http://127.0.0.1:*" and the like: a * stands for anything.
+  const matches = (pattern, value) => new RegExp(`^${String(pattern).split('*').map((x) => x.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`).test(value);
+  const urls = lists('allowedHttpHookUrls');
+  if (urls.length && !urls.flat().some((u) => matches(u, url))) return `your Claude Code settings allow web hooks only to certain addresses (allowedHttpHookUrls). Add ${url} there`;
+  const vars = lists('httpHookAllowedEnvVars');
+  if (vars.length && !HOOK_VARS.every((v) => vars.flat().includes(v))) return `your Claude Code settings allow only certain variables in web hooks (httpHookAllowedEnvVars). Add ${HOOK_VARS.join(' and ')} there`;
+  const boxed = all.some((j) => j.sandbox && j.sandbox.enabled);
+  const domains = all.flatMap((j) => (j.sandbox && j.sandbox.network && j.sandbox.network.allowedDomains) || []);
+  if (boxed && !domains.some((d) => matches(d, '127.0.0.1'))) return "your Claude Code sandbox doesn't allow 127.0.0.1. Add it to sandbox.network.allowedDomains";
+  return null;
+}
+
+const HOOK_VARS = ['CLAUDE_NONSTOP_HOOK_TOKEN', 'CLAUDE_NONSTOP_PID'];
+function liveHook(cfg) {
+  // Never `onFailure: "block"`: nothing about the notch may ever stop Claude.
+  return { type: 'http', url: `http://127.0.0.1:${cfg.port}/hook`, timeout: 2, headers: { Authorization: 'Bearer $CLAUDE_NONSTOP_HOOK_TOKEN', 'X-Session-Pid': '$CLAUDE_NONSTOP_PID' }, allowedEnvVars: HOOK_VARS };
+}
+
+function hookSettings(cfg = null, version = null) {
   const run = { type: 'command', command: `${shellQuote(process.execPath)} ${shellQuote(paths.APP_SCRIPT)} hook`, async: true, timeout: 30 };
-  return {
+  const hooks = {
     SessionStart: [{ hooks: [run] }],
     UserPromptSubmit: [{ hooks: [run] }],
     Stop: [{ hooks: [run] }],
     StopFailure: [{ matcher: FAILURES, hooks: [run] }],
   };
+  // With `cfg`, the notch's events as well: those this version of Claude Code knows.
+  if (cfg && version) for (const [event, since] of Object.entries(LIVE_EVENTS)) if (claude.atLeast(version, since)) hooks[event] = [...(hooks[event] || []), { hooks: [liveHook(cfg)] }];
+  return hooks;
 }
 
 // ---------------------------------------------------------------- arguments
@@ -344,21 +391,25 @@ function runOnce(bin, args, env, ctx) {
     let timer = null;
     // Look again every 2 minutes at first, then every 5 (tests shorten it).
     const recheckDelay = () => Number(process.env.CLAUDE_NONSTOP_RECHECK_MS) || (Date.now() - pending.at < 10 * 60000 ? 2 : 5) * 60000;
-    // On API keys, an account higher in your order that has usage again, found in the
-    // background every 5 minutes (tests shorten it) and moved to when a turn ends.
+    // On API keys, an account higher in your order that has usage again. Looked for while a
+    // turn runs, every 5 minutes at most (tests shorten it), and moved to when the turn ends.
+    // Between turns nothing could move, so nothing is looked for.
     let upgrade = null;
-    let lookTimer = null;
-    const lookDelay = () => Number(process.env.CLAUDE_NONSTOP_UPGRADE_MS) || 5 * 60000;
+    let lookedAt = Date.now();
+    let looking = false;
+    const lookEvery = () => Number(process.env.CLAUDE_NONSTOP_UPGRADE_MS) || 5 * 60000;
     async function lookUp() {
+      if (ctx.line.kind !== 'keys' || looking || Date.now() - lookedAt < lookEvery()) return;
+      looking = true;
+      lookedAt = Date.now();
       try {
         const found = await higherAccount(ctx.line, ctx);
         if (!moving && !gone) upgrade = found;
       } catch (err) {
         log(`session: looking for an account with usage failed: ${err.message}`);
       }
-      if (!moving && !gone) lookTimer = setTimeout(lookUp, lookDelay());
+      looking = false;
     }
-    if (ctx.line.kind === 'keys') lookTimer = setTimeout(lookUp, lookDelay());
 
     // Waiting for the connection ends when you type, quit, or another failure takes its place.
     let waiting = null;
@@ -438,15 +489,14 @@ function runOnce(bin, args, env, ctx) {
       // If you quit Claude Code while the next line was being found, leave it closed.
       if (!session || gone) return;
       moving = true;
-      clearInterval(poll);
+      reader.close();
       clearTimeout(timer);
-      clearTimeout(lookTimer);
       stopWaiting();
       await claude.stopInteractive(started);
       resolve({ next, session, why: up || reconnected ? null : pending.why, up, reconnected, keep: { mode, model: transcript ? transcriptModel(transcript) : null } });
     }
 
-    const poll = setInterval(() => {
+    const heard = () => {
       for (const e of read()) {
         if (e.session) session = e.session;
         if (e.mode) mode = e.mode;
@@ -458,6 +508,7 @@ function runOnce(bin, args, env, ctx) {
           clearTimeout(timer);
           stopWaiting();
           if (e.event === 'Stop') ctx.reconnects.sinceTurn = 0;
+          else lookUp();
           // A turn just ended, so nothing is cut off: go back up if an account has usage again.
           if (e.event === 'Stop' && upgrade && !moving && !config.load().pinned) move(upgrade, { up: true });
         } else if (e.event === 'StopFailure') {
@@ -468,14 +519,17 @@ function runOnce(bin, args, env, ctx) {
           else recover();
         }
       }
-    }, 250);
+    };
+    // The hooks write to this file. It's read when it changes, and once in case something was
+    // written before the watch began.
+    const reader = watchFile(ctx.events, heard);
+    heard();
 
     started.exited.then((code) => {
       gone = true;
-      clearTimeout(lookTimer);
       stopWaiting();
       if (moving) return;
-      clearInterval(poll);
+      reader.close();
       clearTimeout(timer);
       resolve({ code });
     });
@@ -499,8 +553,10 @@ async function run({ bin, args, cfg, mode, line, prepare }) {
     for (;;) {
       const prepared = await prepare(line);
       if (!prepared) return 1;
-      const fullArgs = claude.withoutRootBypass(withSettings(runArgs, { ...(prepared.settings || {}), hooks: hookSettings() }));
-      const env = { ...prepared.env, CLAUDE_NONSTOP_EVENTS: events };
+      const watched = !liveHooksOff(cfg) && (await require('./launch').gatewayRunning(cfg));
+      const version = watched ? await claude.knownVersion(bin) : null;
+      const fullArgs = claude.withoutRootBypass(withSettings(runArgs, { ...(prepared.settings || {}), hooks: hookSettings(watched ? cfg : null, version) }));
+      const env = { ...prepared.env, CLAUDE_NONSTOP_EVENTS: events, ...(watched ? { CLAUDE_NONSTOP_HOOK_TOKEN: vault.loadWithTokens().hookToken, CLAUDE_NONSTOP_PID: String(process.pid) } : {}) };
       // What happened before this start is dealt with: read again, an old failure would look new.
       fs.writeFileSync(events, '');
       const result = await runOnce(bin, fullArgs, env, { events, line, cfg, bin, mode, reconnects });
@@ -529,4 +585,4 @@ async function run({ bin, args, cfg, mode, line, prepare }) {
   }
 }
 
-module.exports = { confirmLimit, lostConnection, neededFor, transcriptModel, run, hook, supervisable, resumeArgs, withSettings, parseArgs, hookSettings, findNext, CONTINUE_PROMPT };
+module.exports = { liveHooksOff, LIVE_EVENTS, confirmLimit, lostConnection, neededFor, transcriptModel, run, hook, supervisable, resumeArgs, withSettings, parseArgs, hookSettings, findNext, CONTINUE_PROMPT };

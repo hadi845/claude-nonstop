@@ -17,3 +17,10 @@ Made without asking, as `native/BRIEF.md` says. Newest last.
 10. **A server error (5xx) keeps the service's own status.** Claude Code picks its waiting time by it, and it isn't the account's fault, so no other line is tried. This is as before; only the words are new.
 11. **The supervisor listens to more failures.** Claude Code reports a key without credit as `unknown`, which the old hook didn't match, so a session on API keys never moved on. Every failure is still confirmed before anything moves.
 12. **The reply of a finished turn is no longer written to the supervisor's event file.** It was there for a moment on every turn and nothing used it.
+
+## Step 1
+
+13. **`fs.watch` alone, without a POST from each process that writes `state.json`.** See `architecture.md`.
+14. **Other tools are `thinking` during a request and `working` between a tool call and the next request.** The spec had `working` for any request. This way the states mean the same as with hooks. For it, a reply that passes through is searched for the few fixed words that mark a tool call, and nothing else.
+15. **A request is cancelled when its client leaves before the answer starts.** It used to run on, which spent usage on an answer nobody got. It's also how a stopped turn is seen before Claude Code 2.1.335.
+16. **A session on API keys looks for a free account while a turn runs,** not every 5 minutes around the clock.

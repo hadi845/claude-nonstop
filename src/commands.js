@@ -165,6 +165,8 @@ async function status() {
   out(`  Updates            ${cfg.autoUpdate === false ? 'off' : 'install themselves'}`);
   out(`  claude shortcut    ${shell.status().installed ? 'on' : 'off'}`);
   const d = desktop.status(desktop.settings(cfg, v));
+  const noNotch = cfg.notch.on || cfg.widget.on ? require('./supervise').liveHooksOff(cfg) : null;
+  if (noNotch) out(`  Notch              shows less about terminal sessions: ${noNotch}`);
   out(`  Desktop app        ${!d.installed ? 'not installed' : d.automatic ? 'set up to use the gateway' : 'not set up yet (run `claude-nonstop desktop`)'}`);
   out(`  Codex              ${!codex.installed() ? 'not installed' : codex.status(cfg).wired ? 'set up to use the gateway (no OpenAI sign-in needed)' : 'not set up yet (run `claude-nonstop connect codex`)'}`);
   // Where a new terminal session starts: the cable's line, else the first line in your order

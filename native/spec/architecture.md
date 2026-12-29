@@ -41,20 +41,23 @@ These are in the code as of version 1.27.0 (commit `a64a8bf`) and must go or cha
 
 | Where | What it does | Change |
 |---|---|---|
-| `src/server.js:258` | Checks `state.json` every 1.5 s | Processes that write it tell the gateway (one small POST), with `fs.watch` as backup |
+| `src/server.js:258` | Checks `state.json` every 1.5 s | `fs.watch` on its folder |
 | `src/server.js:250` | Checks `config.json` every 3 s | Same |
 | `src/server.js:252` | Checks the hosts file every 5 s | `fs.watch` on its folder |
 | `src/supervise.js:347` | Every open session reads its event file 4 times a second | `fs.watch` on that file |
+| `src/supervise.js:300` | Every open session on API keys asks every 5 min whether an account is free again | Ask while a turn runs. It could only move when a turn ends anyway |
 | `src/ui.js:728` | Pings each live stream every 25 s | Skip the ping when the client asks for `?ping=0`, as the notch does |
 | `src/desktopadvice.js:106` | Looks every 60 s or less | Look when a request, check or usage result arrives |
 | `src/usage.js:143`, `src/server.js:281` | Every 5 min | Step 8 replaces them with one wake-up at the next moment that matters |
 
-`fs.watch` can report a change twice or miss one on network drives. Read the file again on every report, ignore reports with no real change, and keep one safety re-read when a client connects.
+`fs.watch` can report a change twice or miss one on network drives. Read the file again on every report, ignore reports with no real change, and keep one safety re-read when a client connects. `src/watch.js` does this for all of them. It watches the folder, not the file, because the files are replaced by a rename.
+
+A small POST from each process that writes `state.json` was planned as well. It isn't needed: the watch reports within a few milliseconds, and a POST would need a token, so every short command would have to unlock the vault first.
 
 ## Access
 
 Add a `notchToken` beside the existing tokens in the vault. The gateway writes it, with the port, to `notch.json` in the claude-nonstop home folder, readable only by the user (mode 0600, and the user profile's own permissions on Windows).
 
-That token may only read the live state, pick a line, start a check, change notch settings and ask for a one-time app link. It must not read keys, tokens or settings, and must not work on any other route. The `uiToken` never leaves the gateway except through the one-time link flow in `app-window.md`.
+That token may only read the live state, pick a line, start a check, change notch settings, ask for a one-time app link, and tell the gateway two things only the notch can see (`/api/answered`, `/api/network`). It must not read keys, tokens or settings, and must not work on any other route. The `uiToken` never leaves the gateway except through the one-time link flow in `app-window.md`.
 
 Keep the checks that exist: loopback only, known host names only, `sameToken` for comparing.

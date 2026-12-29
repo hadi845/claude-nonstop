@@ -29,6 +29,7 @@ const hosts = require('./hosts');
 const events = require('./events');
 const causes = require('./causes');
 const link = require('./link');
+const live = require('./live');
 const checks = require('./checks');
 const relay = require('./relay');
 const { log } = require('./files');
@@ -177,7 +178,7 @@ function snapshot(ctx) {
     // Your relay order, accounts and keys mixed, as "account:<id>" / "key:<id>".
     order: relay.lines(cfg, v.keys).map((l) => relay.lineId(l.type, l.item.id)),
     pinned: cfg.pinned || null,
-    settings: { cooldownMinutes: cfg.cooldownMinutes, accountRecheckMinutes: cfg.accountRecheckMinutes, models: cfg.models, modelChoices: modelChoices(cfg, s), efforts: cfg.efforts, effortChoices: Object.fromEntries(['anthropic', 'openai', 'gemini'].map((id) => [id, providers.byId(id).efforts])), codexAuthFound: Boolean(openaiAuth.readCodexAuth()), desktopStrictSandbox: Boolean(cfg.desktopStrictSandbox), desktopSsh: cfg.desktopSsh !== false, desktopConnectors: (cfg.desktopConnectors || []).map((e) => ({ ...e, signIn: require('./connectorcatalog').describeAuth(e, v) })), desktopAccount: cfg.desktopAccount || 'default', desktopAlerts: cfg.desktopAlerts !== false },
+    settings: { cooldownMinutes: cfg.cooldownMinutes, accountRecheckMinutes: cfg.accountRecheckMinutes, models: cfg.models, modelChoices: modelChoices(cfg, s), efforts: cfg.efforts, effortChoices: Object.fromEntries(['anthropic', 'openai', 'gemini'].map((id) => [id, providers.byId(id).efforts])), codexAuthFound: Boolean(openaiAuth.readCodexAuth()), desktopStrictSandbox: Boolean(cfg.desktopStrictSandbox), desktopSsh: cfg.desktopSsh !== false, desktopConnectors: (cfg.desktopConnectors || []).map((e) => ({ ...e, signIn: require('./connectorcatalog').describeAuth(e, v) })), desktopAccount: cfg.desktopAccount || 'default', desktopAlerts: cfg.desktopAlerts !== false, notch: cfg.notch, widget: cfg.widget },
     traffic: events.stats(),
     shell: shell.status(),
     service: service.status(),
@@ -591,6 +592,14 @@ function editSettings(body) {
         c.efforts = { ...c.efforts, [id]: effort };
       }
     }
+    for (const part of ['notch', 'widget']) {
+      if (!body[part] || typeof body[part] !== 'object') continue;
+      try {
+        c[part] = config.changed(part, c[part], body[part]);
+      } catch (err) {
+        throw httpError(400, err.message);
+      }
+    }
     if (typeof body.desktopStrictSandbox === 'boolean') c.desktopStrictSandbox = body.desktopStrictSandbox;
     if (typeof body.desktopSsh === 'boolean') c.desktopSsh = body.desktopSsh;
     if (typeof body.desktopAlerts === 'boolean') c.desktopAlerts = body.desktopAlerts;
@@ -674,9 +683,44 @@ function desktopSetup(ctx) {
   return { file, settings: desktop.settings(cfg, v) };
 }
 
+// ---------------------------------------------------------------- the notch and the app window
+
+// A link that opens the page in the app window. It works once, for 30 seconds, and carries a
+// code of its own: the page's token never appears in an address, where it could be logged.
+const LINK_MS = 30000;
+const appLinks = new Map(); // code -> until (ms)
+function appLink(ctx) {
+  const now = Date.now();
+  for (const [code, until] of appLinks) if (until <= now) appLinks.delete(code);
+  const code = crypto.randomBytes(24).toString('base64url');
+  appLinks.set(code, now + LINK_MS);
+  return { url: `http://127.0.0.1:${ctx.current().cfg.port}/auth?l=${code}`, expiresIn: LINK_MS / 1000 };
+}
+function takeLink(code) {
+  const until = appLinks.get(String(code || ''));
+  appLinks.delete(String(code || ''));
+  return Boolean(until && until > Date.now());
+}
+
+// All the notch's token may do. Anything not named here is refused, whatever it is.
+function notchMay(method, pathname, body) {
+  const what = `${method} ${pathname}`;
+  if (what === 'PATCH /api/settings') return Object.keys(body).length > 0 && Object.keys(body).every((k) => k === 'notch' || k === 'widget');
+  return ['GET /api/notch', 'PUT /api/pin', 'DELETE /api/pin', 'POST /api/checks', 'POST /api/app-link', 'POST /api/answered', 'POST /api/network'].includes(what);
+}
+
 async function route(method, pathname, body, ctx) {
   const [, area, id, action] = pathname.split('/').filter(Boolean);
   if (area === 'state' && method === 'GET') return snapshot(ctx);
+  if (area === 'notch' && method === 'GET' && !id) return live.snapshot();
+  if (area === 'app-link' && method === 'POST' && !id) return appLink(ctx);
+  // The person was seen at a terminal whose session waits for a permission (live.js).
+  if (area === 'answered' && method === 'POST' && !id) return { ok: live.answered(String(body.session || '')) };
+  // The computer's network just changed: worth one look, if the connection was lost.
+  if (area === 'network' && method === 'POST' && !id) {
+    link.look();
+    return { ok: true };
+  }
   if (area === 'checks' && method === 'POST' && !id) return startChecks();
   if (area === 'order' && method === 'PUT') return setOrder(body);
   if (area === 'keys') {
@@ -737,14 +781,25 @@ async function route(method, pathname, body, ctx) {
   throw httpError(404, 'unknown request');
 }
 
-function streamEvents(req, res) {
+// The live stream. The page gets every event; the notch asks for `only=notch`, and gets its
+// snapshot each time it changes. `ping=0` leaves out the regular ping, which would wake a client
+// that can tell by itself when the connection closes.
+function streamEvents(req, res, query) {
   res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': 'text/event-stream; charset=utf-8', connection: 'keep-alive' });
   // Sent now, not with the first event: a quiet gateway may have nothing to say for a while.
   res.flushHeaders();
+  const ping = query.get('ping') === '0' ? null : setInterval(() => res.write(': ping\n\n'), 25000);
+  if (query.get('only') === 'notch') {
+    const stop = live.watch((text) => res.write(`data: ${text}\n\n`));
+    req.on('close', () => {
+      clearInterval(ping);
+      stop();
+    });
+    return;
+  }
   const send = (event) => res.write(`data: ${JSON.stringify(event)}\n\n`);
   for (const event of events.recent()) send({ ...event, backlog: true });
   events.bus.on('event', send);
-  const ping = setInterval(() => res.write(': ping\n\n'), 25000);
   req.on('close', () => {
     clearInterval(ping);
     events.bus.removeListener('event', send);
@@ -755,7 +810,7 @@ async function handle(req, res, ctx) {
   const url = new URL(req.url, 'http://127.0.0.1');
   const { vault: v } = ctx.current();
   if (url.pathname === '/auth') {
-    if (!sameToken(url.searchParams.get('t'), v.uiToken)) {
+    if (!sameToken(url.searchParams.get('t'), v.uiToken) && !takeLink(url.searchParams.get('l'))) {
       html(res, 403, messagePage('This link has expired', 'Run <code>claude-nonstop ui</code> in a terminal to open the web UI.'));
       return;
     }
@@ -768,6 +823,8 @@ async function handle(req, res, ctx) {
     return;
   }
   const signedIn = sameToken(cookieToken(req), v.uiToken);
+  // The notch and widget come with a token of their own, in a header no website can send.
+  const notch = !signedIn && sameToken(String(req.headers.authorization || '').replace(/^Bearer\s+/i, ''), v.notchToken);
   if (url.pathname === '/') {
     if (!signedIn) {
       html(res, 401, messagePage('Open claude-nonstop from your terminal', 'Run <code>claude-nonstop ui</code>. It opens this page with a one-time link, so only you can manage your keys.'));
@@ -779,23 +836,25 @@ async function handle(req, res, ctx) {
   // The live stream: EventSource can't send custom headers, so it needs only the cookie.
   // It's read-only, and a SameSite=Strict cookie never reaches it from another site.
   if (url.pathname === '/api/events') {
-    if (!signedIn || !originAllowed(req)) {
+    if (!(signedIn || (notch && url.searchParams.get('only') === 'notch')) || !originAllowed(req)) {
       json(res, 403, { error: 'Not allowed. Reopen the UI with `claude-nonstop ui`.' });
       return;
     }
-    streamEvents(req, res);
+    if (ctx.lookAgain) ctx.lookAgain();
+    streamEvents(req, res, url.searchParams);
     return;
   }
   if (!url.pathname.startsWith('/api/')) {
     json(res, 404, { error: 'not found' });
     return;
   }
-  if (!signedIn || req.headers['x-claude-nonstop'] !== '1' || !originAllowed(req)) {
+  if (!(signedIn ? req.headers['x-claude-nonstop'] === '1' : notch) || !originAllowed(req)) {
     json(res, 403, { error: 'Not allowed. Reopen the UI with `claude-nonstop ui`.' });
     return;
   }
   try {
     const body = req.method === 'GET' ? {} : await readJsonBody(req);
+    if (notch && !notchMay(req.method, url.pathname, body)) throw httpError(403, 'Not allowed.');
     const result = await route(req.method, url.pathname, body, ctx);
     ctx.invalidate();
     json(res, 200, result === undefined ? { ok: true } : result);
