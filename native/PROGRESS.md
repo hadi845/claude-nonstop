@@ -30,6 +30,8 @@ At `a64a8bf`, 8 tests failed on this PC, and the suite took 132 s. All fixed, an
 
 - **Step 4**: the taskbar widget (`core/src/widget.rs`, `notch/src/win/{bar,glass}.rs`): three looks, numbers, left or right side, the glass panel above it, opening by itself, the tray icon as a choice and where there's no room, its right-click menu and its settings. Checked with pictures: centred and left-aligned, 100, 150 and 200%, hiding itself, light theme, many apps, over a white window; and on this PC's real taskbar, left and right, with the real tray icon.
 
+- **Step 5**: the new look (`src/ui/index.html`, `DESIGN.md`, `PRODUCT.md`). Everything the page could do is listed in `spec/page-features.md` and was tried in a real browser, 50 checks, with made-up data. New: Sessions, the timer, usage that comes back, switches for starting at login and the claude command, checking for updates. Compared with the seven pictures; light mode, dialogs, narrow windows and reduced motion looked at.
+
 ### Building the native parts here
 
     source /tmp/rust.sh      (or set these by hand)
@@ -54,7 +56,7 @@ At `a64a8bf`, 8 tests failed on this PC, and the suite took 132 s. All fixed, an
 
 ## Next
 
-- Step 5: the page's new look.
+- Step 6: the app window.
 
 ## Untested
 
@@ -66,3 +68,5 @@ At `a64a8bf`, 8 tests failed on this PC, and the suite took 132 s. All fixed, an
 - Two screens, and a real 150% screen.
 - The widget after a real restart of Explorer, a real light or left-aligned taskbar, and one that really hides itself: tested with a taskbar of our own that does the same.
 - Windows 10.
+- The page against real cloud chats, a real desktop app and a real Codex. They aren't on this PC; the tests use stand-ins.
+- The page with a screen reader. Names, roles and live regions are there; nobody has listened to it.

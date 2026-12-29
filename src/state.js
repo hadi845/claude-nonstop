@@ -79,6 +79,8 @@ function setInUse(line) {
   update((s) => (s.inUse = { line, at: Date.now() }));
 }
 
+const forgetInUse = () => update((s) => (s.inUse = null));
+
 // The line (a key or an account) the desktop app's requests last went out on, and when. Kept
 // apart from `current`: the desktop app follows the order on its own, whatever line terminal
 // sessions are on.
@@ -97,4 +99,4 @@ function clearCooldowns() {
   });
 }
 
-module.exports = { load, setInUse, recordModels, recordKey, recordAccount, recordUsage, recordChatgptModels, recordGoogleModels, setAntigravityVersion, forgetKey, forgetAccount, isCoolingDown, setCurrent, setDesktop, setDesktopAdvice, setDesktopLimited, clearCooldowns };
+module.exports = { load, setInUse, forgetInUse, recordModels, recordKey, recordAccount, recordUsage, recordChatgptModels, recordGoogleModels, setAntigravityVersion, forgetKey, forgetAccount, isCoolingDown, setCurrent, setDesktop, setDesktopAdvice, setDesktopLimited, clearCooldowns };

@@ -8,7 +8,7 @@ Two separate steps: first the page gets its new look (step 5), then it gets its 
 
 Restyle `src/ui/index.html`. It stays one file served by the gateway.
 
-- **Keep every feature.** Before you change anything, list each dialog, form, state and message in the current page, and tick them off at the end. Anything with no picture gets the same materials.
+- **Keep every feature.** They're listed in `page-features.md`. Anything with no picture gets the same materials.
 - **Colours: black, white and orange only.** No green, red or blue anywhere in this window. Say "Back 7:00 PM" or "Sign in again" in words.
 - **Font:** Archivo, from `native/design/fonts`. The page's security policy blocks outside files, so copy the two web font files into `src/ui`, serve them from the gateway and add `font-src 'self'`. Keep the rest of the policy as strict as it is.
 - **Contrast:** text on glass must reach 4.5 to 1 on the brightest wallpaper behind it. Check over a white window.
@@ -32,7 +32,7 @@ All of it is in the `<style>` block at the top of `Main.dc.html`.
 - The cable starts at the socket on the top card's left edge, never at the globe or timer. It ends in the active line's port. Drag the plug to another port to use that line.
 - The globe turns into the timer dot by dot, and back. The dots are the same ones: they move.
 - `native/design/code/cable.js` and `globe.js` hold both, taken from your current page and changed. `Main.dc.html` shows how they are called. Keep the current page's own way of finding the user's and the server's location: the design uses fixed places.
-- Stop both when the window is hidden or minimised, and when nothing moves. With reduced motion, show them still.
+- Stop both when the window is hidden or minimised, and when nothing moves. With reduced motion, show them still. So the globe rests, instead of swaying all the time as in the design.
 
 ### Settings
 

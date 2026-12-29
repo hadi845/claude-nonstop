@@ -64,3 +64,18 @@ Made without asking, as `native/BRIEF.md` says. Newest last.
 35. **A panel opened with a click** closes when the pointer leaves it, with a second click on the widget, or when another window comes to the front. After the click there's 0.9 s to get from the widget to the panel.
 36. **With one ring, its number is what runs out first,** the session or the week, because that's what the ring shows.
 37. **The tests bring a taskbar of their own** (`--bar`). Changing the alignment, size or theme of the real one, or restarting Explorer, would have disturbed whoever is using this PC.
+
+## Step 5
+
+38. **The points joined by lines behind the page are gone.** The design has none, they were only decoration, and they were drawn 30 times a second for as long as the page was open. Everything else the page could do is still there (`spec/page-features.md`).
+39. **In a browser the page has a dark ground with three soft glows,** because there's no desktop to show through. In the app window the desktop shows through.
+40. **The window's own buttons show only in the window.** In a browser that corner stays empty, and says "Reconnecting…" when the gateway can't be reached. The design has no place for that word.
+41. **The globe rests.** The design's globe sways all the time. The spec says to stop when nothing moves, and that rule won.
+42. **"All accounts" in Settings has a white ring where the design has a red one.** The page may only be black, white and orange. The real widget keeps its red.
+43. **A pick counts at once.** The page and the notch used to show the line the last request went to, so a plug that was just moved sprang back until the next request. Now picking a line, or going back to automatic, makes the gateway forget where the last request went.
+44. **Cloud chats are listed when Sessions is opened, never by themselves.** Asking costs a request for each account. One account that can't answer says so and doesn't hold up the others.
+45. **Merging cloud chats brings them here first.** Merging needs their files. Codex tasks come as files and not as a chat, so they can be brought but not merged, and the page says so.
+46. **"Start at login" and the claude command can be switched in the page,** as drawn. Only the next login changes: the gateway that's answering isn't stopped or started.
+47. **"Choose several at once" stays beside the design's list of connectors.** Every change of connectors asks for permission once on Windows, so adding five one by one would ask five times.
+48. **The chosen chat a merge continues is the first one picked,** as drawn. It used to be a new chat, which is still a choice.
+49. **Fonts are served without signing in.** They're public files, and the browser fetches them before anything else.

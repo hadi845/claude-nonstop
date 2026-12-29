@@ -185,8 +185,17 @@ async function checkAndInstall() {
   return { updated: true, from: pkg.version, version: release.version };
 }
 
+// Asked for in the page. The answer goes out first, then the new version starts.
+let restartWith = null;
+async function checkNow() {
+  const result = await checkAndInstall();
+  if (result.updated && restartWith) setTimeout(restartWith, 1500);
+  return { ...result, restarting: Boolean(result.updated && restartWith) };
+}
+
 // Runs inside the gateway. `restart` is called after an update has been swapped in.
 function schedule(restart) {
+  restartWith = restart;
   const run = async () => {
     if (config.load().autoUpdate === false) return;
     try {
@@ -202,4 +211,4 @@ function schedule(restart) {
   setInterval(run, 60 * 60 * 1000).unref();
 }
 
-module.exports = { installRelease, RELEASE_KEYS, signedText, assetName, verifySignature, isNewer, latestRelease, installTarball, checkAndInstall, schedule, managedInstall };
+module.exports = { installRelease, RELEASE_KEYS, signedText, assetName, verifySignature, isNewer, latestRelease, installTarball, checkAndInstall, checkNow, schedule, managedInstall };

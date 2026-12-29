@@ -36,6 +36,8 @@ const { log } = require('./files');
 const pkg = require('../package.json');
 
 const PAGE = path.join(__dirname, 'ui', 'index.html');
+// The page's own font. Nothing it uses comes from anywhere else.
+const FONTS = new Set(['archivo.woff2', 'archivo-ext.woff2']);
 const jobs = new Map();
 
 const SECURITY_HEADERS = {
@@ -43,7 +45,7 @@ const SECURITY_HEADERS = {
   'x-frame-options': 'DENY',
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'no-referrer',
-  'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; font-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
 };
 
 function httpError(status, message) {
@@ -383,18 +385,32 @@ function openBrowser(url) {
 // One import per account at a time, kept in memory for the page to follow.
 const imports = new Map();
 
-function startImport(account) {
+// `ids`: only these of its cloud chats. What's asked for while it's at work comes right after.
+function startImport(account, ids = null) {
   const running = imports.get(account.id);
-  if (running && !running.done) return running;
-  const job = { accountId: account.id, done: false, index: 0, total: 0, title: '', counts: {}, error: null, startedAt: Date.now() };
+  if (running && !running.done) {
+    if (!running.wants.length || running.wants.some((w) => w)) running.wants.push(ids);
+    return running;
+  }
+  const job = { accountId: account.id, done: false, index: 0, total: 0, title: '', counts: {}, error: null, startedAt: Date.now(), wants: [], failed: [], codex: null, chats: {} };
   imports.set(account.id, job);
-  require('./cloudsessions').importAny(account, {
-    onProgress: (p) => Object.assign(job, { index: p.index, total: p.total, title: p.title }),
-  }).then((results) => {
-    for (const r of results) job.counts[r.outcome] = (job.counts[r.outcome] || 0) + 1;
-    job.total = results.length;
-    job.failed = results.filter((r) => r.outcome === 'failed').map((r) => ({ title: r.title, why: r.why }));
-    job.codex = results.codex || null;
+  const cloud = require('./cloudsessions');
+  const onProgress = (p) => Object.assign(job, { index: p.index, total: p.total, title: p.title });
+  const bring = async (these) => {
+    const results = await cloud.importAny(account, { ids: these, onProgress });
+    for (const r of results) {
+      job.counts[r.outcome] = (job.counts[r.outcome] || 0) + 1;
+      if (r.outcome === 'failed') job.failed.push({ title: r.title, why: r.why });
+      // Under which name the page finds it among this computer's chats.
+      if (r.file) job.chats[r.id] = require('./merge').chatId(r.file);
+    }
+    job.total = Math.max(job.total, results.length);
+    if (results.codex) job.codex = { imported: results.codex.imported + (job.codex ? job.codex.imported : 0), failed: results.codex.failed };
+    if (!job.wants.length) return undefined;
+    const more = job.wants.splice(0);
+    return bring(more.some((w) => !w) ? null : more.flat());
+  };
+  bring(ids).then(() => {
     if ((job.counts.imported || 0) + (job.counts.updated || 0) > 0) desktopImportWanted = true;
   }).catch((err) => {
     job.error = causes.plain(err, 'Its cloud sessions');
@@ -414,12 +430,32 @@ let desktopImportWanted = false;
 
 function importView(id) {
   const job = imports.get(id);
-  return job ? { ...job } : { done: true, idle: true };
+  return job ? { ...job, wants: undefined } : { done: true, idle: true };
 }
 
-function importAccountSessions(id) {
+function importAccountSessions(id, body = {}) {
   const account = findAccount(id);
-  return importView(startImport(account).accountId);
+  const ids = Array.isArray(body.ids) ? body.ids.map(String).slice(0, 1000) : null;
+  return importView(startImport(account, ids).accountId);
+}
+
+// What every switched-on account still has only in the cloud. Accounts are asked at the same
+// time; one that can't answer says why and doesn't hold up the others.
+async function cloudChats() {
+  const cloud = require('./cloudsessions');
+  const list = cloud.importable().filter((a) => a.enabled !== false);
+  const asked = await Promise.all(list.map(async (a) => {
+    try {
+      return { id: a.id, label: a.label, chats: await cloud.waiting(a) };
+    } catch (err) {
+      log(`imports: ${a.label}: ${err.message}`);
+      return { id: a.id, label: a.label, chats: [], error: causes.plain(err, 'Its cloud sessions') };
+    }
+  }));
+  return {
+    chats: asked.flatMap((a) => a.chats.map((c) => ({ ...c, account: a.id, accountLabel: a.label }))),
+    accounts: asked.map(({ id, label, error }) => ({ id, label, error: error || null })),
+  };
 }
 
 // Brings every switched-on account's cloud sessions (and Codex tasks) here at once.
@@ -556,6 +592,8 @@ function setPin(body) {
     }
     c.pinned = { type, id };
   });
+  // The pick counts at once. Where the last request went is noted again with the next one.
+  state.forgetInUse();
   log(`rope plugged into ${type} ${id}`);
   events.emit('pin', { pinType: type, id });
 }
@@ -736,7 +774,7 @@ async function route(method, pathname, body, ctx) {
     if (method === 'POST' && !id) return addAccount(body);
     if (method === 'POST' && action === 'login') return loginAccount(id);
     if (method === 'POST' && action === 'check') return checkAccount(id);
-    if (method === 'POST' && action === 'import') return importAccountSessions(id);
+    if (method === 'POST' && action === 'import') return importAccountSessions(id, body);
     if (method === 'GET' && action === 'import') return importView(id);
     if (method === 'POST' && action === 'move') return moveLine('account', id, body.direction);
     if (method === 'PATCH' && id) return editAccount(id, body);
@@ -744,6 +782,20 @@ async function route(method, pathname, body, ctx) {
   }
   if (area === 'imports' && method === 'POST' && !id) return importAllSessions();
   if (area === 'chats' && method === 'GET' && !id) return { chats: require('./merge').listChats() };
+  if (area === 'cloud-chats' && method === 'GET' && !id) return cloudChats();
+  // Starting at login, and the plain `claude` command: the same as `claude-nonstop service` and
+  // `claude-nonstop shell`, except that the gateway that's answering here just keeps running.
+  if (area === 'service' && method === 'PUT' && !id) {
+    if (body.on) service.register();
+    else service.forget();
+    return service.status();
+  }
+  if (area === 'shell' && method === 'PUT' && !id) {
+    if (body.on) shell.install({ binDir: shell.commandDir() });
+    else shell.uninstall();
+    return shell.status();
+  }
+  if (area === 'update' && method === 'POST' && !id) return require('./update').checkNow();
   if (area === 'merge' && method === 'POST' && !id) return mergeChatsNow(body);
   if (area === 'jobs' && id) {
     if (method === 'GET') return jobView(id);
@@ -774,6 +826,7 @@ async function route(method, pathname, body, ctx) {
   if (area === 'pin' && method === 'PUT') return setPin(body);
   if (area === 'pin' && method === 'DELETE') {
     config.update((c) => (c.pinned = null));
+    state.forgetInUse();
     events.emit('pin', { pinType: null });
     return { ok: true };
   }
@@ -820,6 +873,13 @@ async function handle(req, res, ctx) {
       location: '/',
     });
     res.end();
+    return;
+  }
+  const font = url.pathname.startsWith('/fonts/') ? url.pathname.slice(7) : null;
+  if (font && FONTS.has(font)) {
+    const file = fs.readFileSync(path.join(__dirname, 'ui', 'fonts', font));
+    res.writeHead(200, { ...SECURITY_HEADERS, 'cache-control': 'max-age=86400', 'content-type': 'font/woff2', 'content-length': file.length });
+    res.end(file);
     return;
   }
   const signedIn = sameToken(cookieToken(req), v.uiToken);

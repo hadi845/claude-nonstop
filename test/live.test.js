@@ -349,6 +349,14 @@ test('the notch token opens only what the notch needs', async () => {
   assert.equal((await go('PUT', '/api/pin', { type: 'account', id: 'a1' })).status, 200);
   assert.equal(live.snapshot().automatic, false);
   assert.equal(live.snapshot().line, 'account:a1');
+  const other = live.snapshot().next;
+  // A pick counts at once, though the last request went somewhere else, until the next one.
+  state.setInUse(other);
+  assert.equal(live.snapshot().line, other);
+  assert.equal((await go('PUT', '/api/pin', { type: 'account', id: 'a1' })).status, 200);
+  assert.equal(live.snapshot().line, 'account:a1');
+  state.setInUse(other);
+  assert.equal(live.snapshot().line, other);
   assert.equal((await go('DELETE', '/api/pin')).status, 200);
   for (const [method, url, body] of [
     ['GET', '/api/state'], ['GET', '/api/chats'], ['POST', '/api/keys', { key: 'x' }], ['GET', '/api/accounts/status'], ['POST', '/api/desktop'],
