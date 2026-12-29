@@ -64,14 +64,32 @@ function installedVersion() {
   }
 }
 
+// Where the Linux desktop is. A gateway that systemd started before it doesn't know, but systemd
+// is told once the desktop is there. Null when there's none.
+function desktopEnv() {
+  const has = (env) => env.DISPLAY || env.WAYLAND_DISPLAY;
+  if (has(process.env)) return process.env;
+  const r = spawnSync('systemctl', ['--user', 'show-environment'], { encoding: 'utf8', timeout: 5000 });
+  const env = { ...process.env };
+  for (const line of String(r.stdout || '').split('\n')) {
+    const [, name, value] = /^(DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|XDG_CURRENT_DESKTOP|XDG_SESSION_TYPE|DBUS_SESSION_BUS_ADDRESS)=(.*)$/.exec(line) || [];
+    if (name) env[name] = value;
+  }
+  return has(env) ? env : null;
+}
+
 // Starts one of them, on its own feet: it goes on when this process ends. A second start of the
 // app brings the first one forward, and a second notch ends by itself.
 function open(name, args = []) {
   const file = program(name);
   if (!file) return false;
-  if (process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) return false;
+  const env = process.platform === 'linux' ? desktopEnv() : process.env;
+  if (!env) return false;
+  // As a systemd service, everything this gateway starts would end with it.
+  const apart = process.platform === 'linux' && process.env.CLAUDE_NONSTOP_SUPERVISED === '1';
+  const [cmd, all] = apart ? ['systemd-run', ['--user', '--scope', '--quiet', '--collect', file, ...args]] : [file, args];
   try {
-    const child = spawn(file, args, { detached: true, stdio: 'ignore', cwd: path.dirname(file) });
+    const child = spawn(cmd, all, { detached: true, stdio: 'ignore', cwd: path.dirname(file), env });
     child.on('error', (err) => log(`native: ${name} didn't start: ${err.message}`));
     child.unref();
     return true;
@@ -273,6 +291,8 @@ const status = () => ({ notch: Boolean(program('notch')), app: Boolean(program('
 // ---------------------------------------------------------------- where programs are listed
 
 const linuxEntry = () => path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'applications', 'claude-nonstop.desktop');
+// Starts the notch with the desktop. The gateway may have been there long before it.
+const linuxStart = () => path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'autostart', 'claude-nonstop-notch.desktop');
 const macEntry = () => path.join(os.homedir(), 'Applications', 'claude-nonstop.app');
 
 // The Start menu on Windows, the applications of a Linux desktop, and Applications on a Mac.
@@ -290,9 +310,16 @@ function menuEntry(on) {
       }
     } else {
       const entry = linuxEntry();
-      if (!on || !app) return fs.rmSync(entry, { force: true });
+      const notch = program('notch');
+      for (const [file, there] of [[entry, app], [linuxStart(), notch]]) if (!on || !there) fs.rmSync(file, { force: true });
+      if (!on) return;
       const quote = (s) => `"${s.replace(/(["\\`$])/g, '\\$1').replace(/%/g, '%%')}"`;
       const icon = path.join(folder(), 'claude-nonstop.png');
+      if (notch) {
+        fs.mkdirSync(path.dirname(linuxStart()), { recursive: true });
+        fs.writeFileSync(linuxStart(), `[Desktop Entry]\nType=Application\nName=claude-nonstop notch\nComment=Ends by itself when the notch and the tray icon are off\nExec=${quote(notch)}\nTerminal=false\nNoDisplay=true\n`);
+      }
+      if (!app) return;
       fs.mkdirSync(path.dirname(entry), { recursive: true });
       fs.writeFileSync(entry, `[Desktop Entry]\nType=Application\nName=claude-nonstop\nComment=Accounts, keys and limits\nExec=${quote(app)}\n${fs.existsSync(icon) ? `Icon=${icon}\n` : ''}Terminal=false\nCategories=Development;Utility;\n`);
     }
@@ -322,7 +349,7 @@ async function remove() {
       await nap(100);
     }
   }
-  const files = ['door.json', 'wake.json', 'memory.json', 'notch.json', 'notch.log', 'app.log', 'app-window.json', 'app-data'].map((n) => path.join(paths.HOME, n));
+  const files = ['door.json', 'wake.json', 'memory.json', 'notch.json', 'notch.log', 'app.log', 'app-window.json', 'app-data', 'cache'].map((n) => path.join(paths.HOME, n));
   for (let i = 0; i < 50 && files.some((f) => fs.existsSync(f)); i++) {
     for (const f of files) {
       try {

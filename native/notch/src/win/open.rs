@@ -170,7 +170,8 @@ impl Open {
         content.at(room, room);
         let page = stage.picture(&p.bitmap)?;
         content.add(&page.visual);
-        stage.root.add(&content.visual);
+        // Inside the shape: what the panel says never sticks out while it's still growing.
+        body.add(&content.visual);
         let shape = Shape::Notch { shadow, clip, flares, before };
         let mut open = Open { composer: composer.clone(), stage, frame, shape, _kept: vec![dark, black, was], content, page, icons: Vec::new(), spots: Vec::new(), mark: None, moving, elements: p.elements, body: Body::Black };
         open.icons(p.icons, moving)?;

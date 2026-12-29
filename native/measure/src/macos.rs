@@ -4,14 +4,24 @@
 use crate::Look;
 use std::ffi::CStr;
 
+/// How many nanoseconds one tick of the system's clock is.
+#[repr(C)]
+struct Timebase {
+    numer: u32,
+    denom: u32,
+}
+extern "C" {
+    fn mach_timebase_info(info: *mut Timebase) -> i32;
+}
+
 pub fn look() -> Vec<Look> {
     unsafe {
         let mut pids = vec![0i32; 8192];
         let bytes = libc::proc_listallpids(pids.as_mut_ptr().cast(), (pids.len() * 4) as i32);
         pids.truncate(bytes.max(0) as usize);
         // Times come in units of the machine's clock.
-        let mut unit = libc::mach_timebase_info { numer: 0, denom: 0 };
-        libc::mach_timebase_info(&mut unit);
+        let mut unit = Timebase { numer: 0, denom: 0 };
+        mach_timebase_info(&mut unit);
         let to_ms = unit.numer as f64 / unit.denom.max(1) as f64 / 1e6;
         pids.into_iter()
             .filter(|p| *p > 0)

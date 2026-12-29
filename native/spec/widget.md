@@ -39,5 +39,7 @@ Test: taskbar centred and left-aligned, 100, 150 and 200% scaling, a second moni
 
 ## macOS and Linux
 
+Built as described; `macos-linux.md` has the rest.
+
 - **macOS.** `NSStatusItem` in the menu bar. Fully supported, so this one is easy.
 - **Linux.** A StatusNotifierItem works on KDE, and on GNOME with the AppIndicator extension. It can show only an icon, so render the `one` look into it.

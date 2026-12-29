@@ -2015,6 +2015,7 @@ function renderSettings() {
   $('#get-native').hidden = !native.available;
   $('#get-native').disabled = getting;
   $('#get-native').innerHTML = getting ? `${SPINNER}Installing…` : 'Install';
+  $('#shortcut').textContent = { darwin: 'Control + Option + C', linux: 'Super + Alt + C' }[S.platform] || 'Windows + Alt + C';
   $('#address').textContent = location.host;
   $('#closing').textContent = document.documentElement.dataset.window ? 'Quits the app' : 'Closes the page';
   $('#version').textContent = `Version ${S.version}`;

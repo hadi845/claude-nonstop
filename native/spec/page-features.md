@@ -88,3 +88,5 @@ Everything `src/ui/index.html` did before its new look (step 5), listed before a
 | 55 | Switch "Start at login" and the plain claude command in the page | ✓ |
 | 56 | Check for an update now | ✓ |
 | 57 | Notch and widget settings with a picture that shows them | ✓ |
+| 58 | Says when the notch isn't installed, why, and installs it | ✓ |
+| 59 | Lets the gateway sleep when nobody uses it | ✓ |

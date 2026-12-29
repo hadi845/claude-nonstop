@@ -3,7 +3,17 @@
 
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+#[cfg(any(unix, test))]
+// On Windows it's only here to be tested.
+#[cfg_attr(windows, allow(dead_code))]
+mod desk;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod mac;
 mod options;
+#[cfg(unix)]
+mod unix;
 #[cfg(windows)]
 mod win;
 
@@ -34,10 +44,9 @@ fn main() {
     }
     #[cfg(windows)]
     let code = win::run(options);
-    #[cfg(not(windows))]
-    let code = {
-        let _ = options;
-        1
-    };
+    #[cfg(target_os = "macos")]
+    let code = mac::run(options);
+    #[cfg(target_os = "linux")]
+    let code = linux::run(options);
     std::process::exit(code);
 }

@@ -68,7 +68,7 @@ pub fn shows_through() -> bool {
     #[cfg(target_os = "linux")]
     {
         use gtk_free::composited;
-        return composited();
+        composited()
     }
     #[cfg(not(target_os = "linux"))]
     true

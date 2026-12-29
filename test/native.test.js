@@ -17,6 +17,9 @@ delete process.env.CLAUDE_NONSTOP_NO_NATIVE;
 const key = crypto.generateKeyPairSync('ed25519');
 process.env.CLAUDE_NONSTOP_TEST_RELEASE_KEY = key.publicKey.export({ type: 'spki', format: 'pem' });
 
+process.env.XDG_CONFIG_HOME = path.join(root, 'config');
+process.env.XDG_DATA_HOME = path.join(root, 'share');
+
 const native = require('../src/native');
 const config = require('../src/config');
 const pkg = require('../package.json');
@@ -132,6 +135,11 @@ test('installs both, starts the notch if it is on, and does nothing the second t
   release = {};
   assert.deepEqual(await native.ensure(), { ok: true, changed: false });
   assert.deepEqual(fs.readdirSync(native.ROOT).sort(), [...Object.values(native.NAMES), 'version'].sort());
+  if (process.platform === 'linux') {
+    const start = fs.readFileSync(path.join(process.env.XDG_CONFIG_HOME, 'autostart', 'claude-nonstop-notch.desktop'), 'utf8');
+    assert.ok(start.includes(`Exec="${native.program('notch')}"`), 'starts with the desktop');
+    assert.ok(fs.existsSync(path.join(process.env.XDG_DATA_HOME, 'applications', 'claude-nonstop.desktop')));
+  }
 });
 
 test('an update replaces them, and a broken one leaves the old ones as they were', scripts, async () => {
@@ -174,6 +182,7 @@ test('removing closes both and leaves nothing behind', mine, async () => {
   assert.equal(had, !WIN);
   if (!WIN) assert.ok(calls().includes(`notch 9.9.9 --quit`) && calls().some((c) => /^app .* --quit$/.test(c)));
   for (const f of ['native', 'app-data', 'notch.log', 'app.log', 'app-window.json']) assert.equal(fs.existsSync(path.join(env.CLAUDE_NONSTOP_HOME, f)), false, f);
+  if (process.platform === 'linux') assert.equal(fs.existsSync(path.join(process.env.XDG_CONFIG_HOME, 'autostart', 'claude-nonstop-notch.desktop')), false);
   assert.equal(await native.remove(), false, 'twice is fine');
 });
 

@@ -45,7 +45,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev xvfb fonts-dejavu-core
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev musl-tools xvfb fonts-dejavu-core
       - uses: actions/cache@v4
         with:
           path: |
@@ -64,6 +64,14 @@ jobs:
             rustup target add x86_64-apple-darwin aarch64-apple-darwin
             for t in x86_64-apple-darwin aarch64-apple-darwin; do cargo build --release --locked --target "$t" -p claude-nonstop-notch -p claude-nonstop-app; done
             sh app/mac/bundle.sh target/x86_64-apple-darwin/release target/aarch64-apple-darwin/release target/dist
+          elif [ "$RUNNER_OS" = Linux ]; then
+            # The notch without any library of the system in it, so it runs on every Linux.
+            musl="$(uname -m)-unknown-linux-musl"
+            rustup target add "$musl"
+            cargo build --release --locked --target "$musl" -p claude-nonstop-notch
+            cargo build --release --locked -p claude-nonstop-app
+            mkdir -p target/dist
+            cp "target/$musl/release/claude-nonstop-notch" target/release/claude-nonstop-app target/dist/
           else
             cargo build --release --locked -p claude-nonstop-notch -p claude-nonstop-app
           fi
@@ -78,11 +86,14 @@ jobs:
       - name: Pack
         run: |
           from=native/target/release
-          if [ "${{ matrix.target }}" = darwin-universal ]; then from=native/target/dist; fi
+          if [ -d native/target/dist ]; then from=native/target/dist; fi
           node scripts/pack-native.js "$from" dist ${{ matrix.target }}
-      - name: Install, update and remove
+      - name: Install, update and remove, and the sleeping gateway
         if: runner.os == 'Windows'
-        run: CLAUDE_NONSTOP_BUILT=native/target/release node --test test/native-real.test.js
+        run: CLAUDE_NONSTOP_BUILT=native/target/release node --test --test-concurrency=1 test/native-real.test.js test/sleeping.test.js
+      - name: The sleeping gateway (Linux)
+        if: runner.os == 'Linux'
+        run: CLAUDE_NONSTOP_BUILT=native/target/dist xvfb-run -a node --test test/sleeping.test.js
       # The publisher signs these on their own computer (scripts/release.js).
       - uses: actions/upload-artifact@v4
         with:

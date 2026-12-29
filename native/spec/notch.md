@@ -121,5 +121,7 @@ Test it over a maximised browser (tabs sit right there), a terminal, and an admi
 
 ## macOS and Linux, later steps
 
+`macos-linux.md` says how it was built, and what a person still has to check.
+
 - **macOS.** A borderless, non-activating `NSPanel` at status-bar level, Core Animation for movement. On a MacBook with a camera notch, sit beside it or wrap around it, using `NSScreen` safe areas. Check what permission reading other windows' positions needs, and prefer a way that needs none.
 - **Linux.** `wlr-layer-shell` where the desktop offers it (KDE, Sway, COSMIC and others). X11 through `x11rb`. GNOME on Wayland has no layer-shell, so it needs a small GNOME Shell extension, or the top bar widget only.

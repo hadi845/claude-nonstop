@@ -7,6 +7,8 @@
 mod one;
 mod place;
 mod start;
+#[cfg(target_os = "macos")]
+mod mac;
 #[cfg(windows)]
 mod win;
 
@@ -138,6 +140,8 @@ fn main() {
     };
     #[cfg(windows)]
     let mut frame = win::Frame::new(&window);
+    #[cfg(target_os = "macos")]
+    mac::dress(&window);
 
     // Seen at once. The page needs a moment longer.
     window.set_visible(true);
@@ -231,15 +235,12 @@ fn main() {
                 }
                 _ => {}
             },
-            Event::WindowEvent { event, .. } => match event {
-                WindowEvent::CloseRequested => {
-                    place::save(&window);
-                    *flow = ControlFlow::Exit;
-                }
-                #[cfg(windows)]
-                WindowEvent::Resized(size) => frame.sized(size.width, size.height),
-                _ => {}
-            },
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+                place::save(&window);
+                *flow = ControlFlow::Exit;
+            }
+            #[cfg(windows)]
+            Event::WindowEvent { event: WindowEvent::Resized(size), .. } => frame.sized(size.width, size.height),
             _ => {}
         }
         let _ = &view;
