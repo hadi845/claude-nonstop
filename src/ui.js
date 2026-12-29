@@ -722,6 +722,8 @@ async function route(method, pathname, body, ctx) {
 
 function streamEvents(req, res) {
   res.writeHead(200, { ...SECURITY_HEADERS, 'content-type': 'text/event-stream; charset=utf-8', connection: 'keep-alive' });
+  // Sent now, not with the first event: a quiet gateway may have nothing to say for a while.
+  res.flushHeaders();
   const send = (event) => res.write(`data: ${JSON.stringify(event)}\n\n`);
   for (const event of events.recent()) send({ ...event, backlog: true });
   events.bus.on('event', send);

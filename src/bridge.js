@@ -40,10 +40,14 @@ function binary() {
   return resolved;
 }
 
+// How a helper is started: as a program, or with Node when it's a script (the tests' stand-in,
+// which Windows can't start by itself).
+const startWith = (p, args = []) => (/\.js$/i.test(p) ? [process.execPath, [p, ...args]] : [p, args]);
+
 function usable(p) {
   try {
     fs.accessSync(p, fs.constants.X_OK);
-    const out = execFileSync(p, ['--selftest'], { timeout: 10000 }).toString().trim();
+    const out = execFileSync(...startWith(p, ['--selftest']), { timeout: 10000, windowsHide: true }).toString().trim();
     return out === 'ok';
   } catch { return false; }
 }
@@ -92,7 +96,7 @@ function forward(url, method, body, headers, { gzipRequest = false, timeoutMs } 
     };
 
     let child;
-    try { child = spawn(bin, [], { stdio: ['pipe', 'pipe', 'pipe'] }); }
+    try { child = spawn(...startWith(bin), { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }); }
     catch (e) { finish({ error: e }); return; }
 
     let errBuf = '';

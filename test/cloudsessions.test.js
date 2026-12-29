@@ -209,7 +209,8 @@ test('paths from any computer stay inside the import folder', () => {
   assert.equal(cloud.recoveredPath('/etc/../../passwd'), path.join('etc', 'passwd'));
 });
 
-test("a ChatGPT account's Codex task on the same repository joins that project, merged into its handoff", async () => {
+// The stand-in for `codex` is a shell script, which Windows can't start.
+test("a ChatGPT account's Codex task on the same repository joins that project, merged into its handoff", { skip: process.platform === 'win32' }, async () => {
   const { signInFakeChatgpt } = require('./helpers');
   const bin = path.join(root, 'fakebin');
   fs.mkdirSync(bin, { recursive: true });

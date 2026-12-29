@@ -147,8 +147,13 @@ test('in Automatic mode, a session on API keys goes back to an account above the
   config.update((c) => { c.accountRecheckMinutes = 0; c.pinned = null; });
   fs.writeFileSync(limitedFile, `default\n${path.basename(work.configDir)}\n`);
   // Work gets its usage back while the session is on the key.
-  setTimeout(() => fs.writeFileSync(limitedFile, 'default\n'), 800);
+  const freed = setInterval(() => {
+    if (!log().some((e) => e.kind === 'session')) return;
+    clearInterval(freed);
+    fs.writeFileSync(limitedFile, 'default\n');
+  }, 50);
   const r = await run(turns);
+  clearInterval(freed);
   config.update((c) => { c.accountRecheckMinutes = 10; });
   assert.equal(r.code, 0, r.stderr);
   const sessions = log().filter((e) => e.kind === 'session');

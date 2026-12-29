@@ -31,6 +31,8 @@ function isolate() {
     CLAUDE_NONSTOP_NO_STARTUP_CHECK: '1',
     CLAUDE_NONSTOP_NO_NOTIFY: '1',
     CLAUDE_NONSTOP_DESKTOP_MANAGED: '0',
+    // Line endings as the tests wrote them, whatever this computer's git is set to.
+    GIT_CONFIG_NOSYSTEM: '1',
   };
   for (const dir of [env.HOME, env.CLAUDE_CONFIG_DIR]) fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(env.CLAUDE_NONSTOP_HOSTS_FILE, '127.0.0.1 localhost\n');
@@ -39,6 +41,11 @@ function isolate() {
   delete process.env.ANTHROPIC_AUTH_TOKEN;
   delete process.env.ANTHROPIC_BASE_URL;
   delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
+  delete process.env.ANTHROPIC_CUSTOM_HEADERS;
+  // A Claude Code installed on this computer is never started by a test that didn't ask for one.
+  const own = (dir) => ['claude', 'claude.exe', 'claude.cmd'].some((f) => fs.existsSync(path.join(dir, f)));
+  const shared = (dir) => ['node', 'node.exe', 'git', 'git.exe', 'sh'].some((f) => fs.existsSync(path.join(dir, f)));
+  process.env.PATH = (process.env.PATH || '').split(path.delimiter).filter((dir) => dir && (!own(dir) || shared(dir))).join(path.delimiter);
   return { root, env, realHome };
 }
 
