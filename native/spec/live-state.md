@@ -103,6 +103,7 @@ All need the notch token except `/hook`, which needs the hook token.
 | `PATCH /api/settings` | Exists already. Add `notch` and `widget`, checked field by field |
 | `POST /api/app-link` | A link for the app window that works once, for 30 seconds |
 | `POST /api/answered` | `{ "session": id }`: its terminal was in front for 5 seconds after a permission prompt |
+| `POST /api/look` | The panel was opened: numbers older than 5 minutes are read again |
 | `POST /api/network` | The computer's network changed: look once whether the services can be reached |
 
 ## The snapshot

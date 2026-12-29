@@ -101,3 +101,23 @@ Made without asking, as `native/BRIEF.md` says. Newest last.
 63. **CI builds the programs, the publisher signs them.** The release key stays where it was. `scripts/release.js` takes only what CI built from exactly the commit that's released.
 64. **Uninstalling now also deletes the Node.js the installer brought,** and `--purge` deletes the small files that used to stay behind.
 65. **Copies installed with npm get the programs too.** Their signature is checked the same way.
+
+## Step 8
+
+66. **The gateway has no repeating timers any more, whether it may sleep or not.** One timer is set for the next thing that's due (`src/due.js`). Usage is read while requests go out or a page is open, and not otherwise. New versions are looked for once a day instead of every hour, so an urgent fix takes up to a day to arrive. "Check now" is in the settings.
+67. **The notch program holds the addresses on macOS and Linux as well,** instead of `launchd` and `systemd`. Node.js can't take a socket from `launchd`, and one way is easier to trust than three.
+68. **The gateway asks before it sleeps.** Only the notch program knows whether somebody is just connecting, so it decides, under the lock that lets connections in.
+69. **What's remembered survives every restart now,** not only sleeping: today's counts used to be lost with each update.
+70. **It stays off.** A whole request that wakes it takes 263 to 301 ms on this PC when it's quiet, up to 370 ms when it isn't, and 640 to 1,050 ms on battery. The limit was 300 ms.
+71. **With the setting on, the notch program goes on running when the notch and the widget are both off,** because it holds the addresses.
+
+## Steps 9 and 10
+
+72. **macOS and Linux share the notch's logic, Windows keeps its own.** The Windows version was finished and tested when they were written. Moving it onto the shared code would have risked it for nothing anybody sees.
+73. **The Linux notch has no library of the system in it.** X11, Wayland and D-Bus are spoken directly, and it's built with musl. One file runs on every Linux. The crates for X11 and Wayland are written in Rust, start no threads and no async runtime. D-Bus is 300 lines of our own, because its usual crates bring one or the other.
+74. **GNOME on Wayland gets X11 windows and the tray icon, no extension** (`spec/macos-linux.md` compares both).
+75. **Over an app, the thin line lets everything through on macOS and Linux.** Feeling the pointer without being able to pass clicks on would block the app's own tabs and buttons.
+76. **Where a Linux desktop doesn't say what's under the notch, it stays a thin line.** Being too small is less in the way than being too large. "Stay" in the settings changes that.
+77. **The limit for the moving icon stays at 30 ms on Linux,** though it measures 52 in a virtual machine here. An empty program that only wakes up as often already costs 34 there.
+78. **What the panel says is cut off at its shape while it grows,** on every system. Before, it stuck out for a few hundredths of a second.
+79. **Failing requests share the question whether the internet works at all** for half a second. On Linux ten waiting requests used to ask it ten times.

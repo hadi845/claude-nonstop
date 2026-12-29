@@ -23,6 +23,9 @@ Read the one that covers your task before you plan. Don't load all of them.
 - `native/spec/app-window.md`: the app's new look and its window
 - `native/spec/budget.md`: the CPU and memory limits, and how to measure them
 - `native/spec/sleeping-gateway.md`: stopping the gateway while nobody uses it (step 8)
+- `native/spec/connection.md`: what happens without a connection, and every message
+- `native/spec/install.md`: installing, updating, removing and signing the native programs
+- `native/spec/macos-linux.md`: the other two systems, and what a person must check there
 - `native/design/README.md`: which picture and source file shows what
 
 ## Rules

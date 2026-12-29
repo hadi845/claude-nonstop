@@ -36,6 +36,14 @@ At `a64a8bf`, 8 tests failed on this PC, and the suite took 132 s. All fixed, an
 
 - **Step 7**: installing, updating and removing (`src/native.js`, `spec/install.md`). Tried with the real programs in a folder of its own: signed download, start with the gateway, replacing a running notch, both switched off and on, removal without a trace (`test/native-real.test.js`). Refused: not signed, signed for another version or another kind of computer, changed afterwards. `test/uninstall.test.js` removes a whole installation.
 
+- **Step 8**: the sleeping gateway, off by default (`spec/sleeping-gateway.md`). `test/sleeping.test.js` runs it with the real notch, a key locked by Windows and a stand-in for Anthropic: sleeping, waking, ten at once, what's remembered, an open page, the notch program gone, switched off and on. The real Claude Code 2.1.332 woke it three times without an error. The gateway's repeating timers are gone in any case (`src/due.js`).
+
+- **Step 9**: macOS, written and compiled without a warning for Apple silicon, never run. `spec/macos-linux.md` says what a person must check.
+
+- **Step 10**: Linux, run in this PC's Ubuntu (WSL) with a real X server: `native/notch/tests/linux.rs`, the tray icon against a stand-in for the desktop's bar, all Node tests, and the sleeping gateway with the Linux notch.
+
+- `node scripts/try-local.js on` and `off`: this version with the person's own accounts, and back. Tested in a folder of its own (`test/try-local.test.js`).
+
 ### Building the native parts here
 
     source /tmp/rust.sh      (or set these by hand)
@@ -47,28 +55,39 @@ At `a64a8bf`, 8 tests failed on this PC, and the suite took 132 s. All fixed, an
 
 ### Measured on this PC (i5-10210U, Windows 11, 1920×1080 at 100%)
 
-| Notch, 30 s | CPU | Wake-ups | Private memory | Limit (60 s) |
+| Notch, 60 s | CPU | Wake-ups | Private memory | Limit |
 |---|---|---|---|---|
-| Nothing happening | 0.0 ms | 0 | 1.5 MB | 5 ms, 5, 10 MB |
-| Icon moving | 0.13 ms | 0 | 1.4 MB | 30 ms, 10 MB |
-| Hidden | 0.48 ms | 0 | 1.4 MB | 5 ms, 5, 10 MB |
-| Thin line | 0.16 ms | 0 | 1.4 MB | 5 ms, 5, 10 MB |
-| No gateway | 0.14 ms | 0 | 1.4 MB | 5 ms, 5, 10 MB |
-| Notch and widget | 1.7 ms | 0 | 2.3 MB | 5 ms, 5, 10 MB |
-| Both, moving | 1.6 ms | 5 | 2.5 MB | 30 ms, 10 MB |
+| Nothing happening | 1.2 ms | 0 | 1.5 MB | 5 ms, 5, 10 MB |
+| Icon moving | 1.1 ms | 0 | 1.4 MB | 30 ms, 10 MB |
+| Hidden | 0.4 ms | 0 | 1.4 MB | 5 ms, 5, 10 MB |
+| Thin line | 1.3 ms | 0 | 1.5 MB | 5 ms, 5, 10 MB |
+| No gateway | 0.4 ms | 0 | 1.3 MB | 5 ms, 5, 10 MB |
+| Notch and widget | 0.9 ms | 0 | 2.1 MB | 5 ms, 5, 10 MB |
+| Both, moving | 0.6 ms | 0 | 2.1 MB | 30 ms, 10 MB |
 | Panel open | | | 1.9 MB | 40 MB |
-| Glass panel open | | | 2.6 MB | 40 MB |
-| Closed again ten times | | | 1.9 MB, 2.5 MB with the glass | 10 MB |
+| Glass panel open | | | 3.3 MB | 40 MB |
+| Closed again ten times | | | 1.9 MB, 3.2 MB with the glass | 10 MB |
+
+Other numbers from this PC:
+
+| | Measured | Limit |
+|---|---|---|
+| Gateway, nothing happening, a minute | 0.4 ms, 2 wake-ups | 10 ms, 10 |
+| One hook, as Claude Code waits for it | 1.9 ms, at most 4.2 | 5 ms |
+| App window closed | Nothing left after 5 s | the same |
+| A request that wakes the sleeping gateway | 263 to 301 ms on a quiet PC, up to 370 otherwise; 640 to 1,050 on battery | 300 ms, so it's off |
+| The same on Linux (WSL) | 156 to 196 ms | 300 ms |
+| Linux, icon moving, a minute | **52 ms** (an empty program that wakes as often: 34) | 30 ms |
 
 ## Next
 
-- Step 8: the sleeping gateway.
+- Nothing is left from the brief. What a person has to do: the checks in `spec/macos-linux.md`, a first CI run, and what's listed below.
 
 ## Untested
 
 - Codex, Cursor and the Claude desktop app aren't on this PC. Their waits come from Codex's source and Anthropic's documentation, not from running them.
 - Real sleep and real Wi-Fi changes. The parts that notice them are tested with a jumped clock and closed sockets.
-- macOS and Linux: only by CI.
+- macOS: nothing of it has run. Linux: not on a real desktop (KDE, Sway, GNOME), nor its Wayland part, which WSL has no layer for, nor the app window with WebKitGTK.
 - The window manager's share at 8 steps a second is worked out from the measured line (about 4 ms/s), not measured by itself: other programs on this PC keep it busy.
 - An administrator's window under the thin line: the code is there, but starting one needs a prompt only a person can answer.
 - Two screens, and a real 150% screen.
@@ -80,4 +99,6 @@ At `a64a8bf`, 8 tests failed on this PC, and the suite took 132 s. All fixed, an
 - `scripts/release.js` with real archives from CI.
 - A PC with Smart App Control on, and what an antivirus says to the programs.
 - A PC without Microsoft's web view (some Windows 10). The window then opens the page in the browser.
+- The sleeping gateway over days, with the desktop app and with Codex. `PROMPTS.md` asks for a week of trying it.
+- A crash of the notch program while the gateway sleeps, which Windows should answer by starting it again.
 - The page with a screen reader. Names, roles and live regions are there; nobody has listened to it.

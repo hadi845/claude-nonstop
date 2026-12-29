@@ -4,7 +4,7 @@
 
 | Part | Made with | Runs |
 |---|---|---|
-| Gateway (`src/`) | Node, no dependencies | At login today. From step 8, only while something uses it |
+| Gateway (`src/`) | Node, no dependencies | From login on. With "Sleep when nobody uses it" switched on, only while something uses it |
 | Notch and widget (`native/notch`) | Rust, no webview | While one of them is on, asleep until an event |
 | App window (`native/app`) | Rust with the system's web view, shows the gateway's page | Only while the window is open |
 
@@ -63,6 +63,6 @@ A small POST from each process that writes `state.json` was planned as well. It 
 
 Add a `notchToken` beside the existing tokens in the vault. The gateway writes it, with the port, to `notch.json` in the claude-nonstop home folder, readable only by the user (mode 0600, and the user profile's own permissions on Windows).
 
-That token may only read the live state, pick a line, start a check, change notch settings, ask for a one-time app link, and tell the gateway two things only the notch can see (`/api/answered`, `/api/network`). It must not read keys, tokens or settings, and must not work on any other route. The `uiToken` never leaves the gateway except through the one-time link flow in `app-window.md`.
+That token may only read the live state, pick a line, start a check, change notch settings, ask for a one-time app link, and tell the gateway three things only the notch can see (`/api/answered`, `/api/network`, `/api/look`). It must not read keys, tokens or settings, and must not work on any other route. The `uiToken` never leaves the gateway except through the one-time link flow in `app-window.md`.
 
 Keep the checks that exist: loopback only, known host names only, `sameToken` for comparing.
