@@ -135,6 +135,12 @@ async function ui(args = []) {
     say(`couldn't start the local server; details are in ${paths.GATEWAY_LOG}`);
     return 1;
   }
+  // The app's own window, when it's installed. It asks the gateway for a link of its own, so
+  // nothing secret is on its command line. The browser is there for everybody else.
+  if (!args.includes('--no-open') && !args.includes('--browser') && require('./native').open('app')) {
+    out('Opened the claude-nonstop app. To use your browser instead: claude-nonstop ui --browser');
+    return 0;
+  }
   const url = `${uiUrl(cfg)}/auth?t=${encodeURIComponent(v.uiToken)}`;
   if (!args.includes('--no-open') && openBrowser(url)) out(`Opened the claude-nonstop web UI. If no browser window appeared, open:\n  ${url}`);
   else out(`Open the claude-nonstop web UI at:\n  ${url}`);
@@ -646,6 +652,13 @@ async function setup(args = []) {
     }
     if (desktopSettings) setUpDesktop(false);
   }
+  if (!args.includes('--no-native')) {
+    const native = require('./native');
+    const r = await native.ensure();
+    const has = native.status();
+    if (has.notch || has.app) out(`- ${has.notch && has.app ? 'The notch, the taskbar widget and the app window are' : has.notch ? 'The notch and the taskbar widget are' : 'The app window is'} installed. Change or switch them off under Settings.`);
+    if (!r.ok) out(`! ${r.why}`);
+  }
   if (!args.includes('--no-service')) {
     try {
       out(`- The gateway starts whenever you log in: ${service.install()}`);
@@ -746,16 +759,18 @@ async function updateCommand() {
 
 function removeData() {
   keystore.removeMasterKey();
-  for (const file of [paths.VAULT, paths.CONFIG, paths.STATE, paths.SERVER, paths.DESKTOP_CONFIG, paths.LOG, `${paths.LOG}.1`, paths.GATEWAY_LOG]) {
+  const own = ['claude-version.json', 'clients.json', 'codex.json', 'imports.json', 'imports-seen.json', 'merges.json'].map((name) => path.join(paths.HOME, name));
+  for (const file of [paths.VAULT, paths.CONFIG, paths.STATE, paths.SERVER, paths.SSH_STATUS, paths.DESKTOP_CONFIG, paths.LOG, `${paths.LOG}.1`, paths.GATEWAY_LOG, ...own]) {
     fs.rmSync(file, { force: true });
   }
-  fs.rmSync(paths.PROFILES, { recursive: true, force: true });
+  for (const dir of [paths.PROFILES, ...['run', 'bridge', 'shims'].map((name) => path.join(paths.HOME, name))]) fs.rmSync(dir, { recursive: true, force: true });
 }
 
 async function uninstall(args = []) {
   const purge = args.includes('--purge');
   service.uninstall();
   out('- The gateway is stopped and no longer starts at login.');
+  if (await require('./native').remove()) out('- The notch, the taskbar widget and the app window are closed and deleted.');
   shell.uninstall();
   out('- Plain `claude` runs Claude Code directly again (in new terminals).');
   if (clients.remove().ok) out('- Claude Code in the terminal, VS Code, and Cursor no longer uses the local gateway.');
@@ -780,6 +795,8 @@ async function uninstall(args = []) {
   }
   // Installed by install.sh / install.ps1: remove the app and its launcher too.
   const appDir = path.join(paths.HOME, 'app');
+  // The Node.js the installer brought. It's running this very command.
+  const runtime = path.join(paths.HOME, 'runtime');
   if (paths.APP_SCRIPT.startsWith(appDir + path.sep)) {
     if (process.platform === 'win32') {
       const binDir = path.join(paths.HOME, 'bin');
@@ -788,7 +805,7 @@ async function uninstall(args = []) {
       } catch {}
       // claude-nonstop.cmd is still running this command, and cmd.exe complains if the file
       // disappears under it, so the folders are removed a moment after this process exits.
-      const line = `ping -n 3 127.0.0.1 >nul & rmdir /s /q "${appDir}" & rmdir /s /q "${binDir}"${purge ? ` & rmdir "${paths.HOME}"` : ''}`;
+      const line = `ping -n 3 127.0.0.1 >nul & rmdir /s /q "${appDir}" & rmdir /s /q "${binDir}" & rmdir /s /q "${runtime}"${purge ? ` & rmdir "${paths.HOME}"` : ''}`;
       spawn(process.env.comspec || 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], {
         detached: true,
         stdio: 'ignore',
@@ -798,6 +815,7 @@ async function uninstall(args = []) {
     } else {
       fs.rmSync(path.join(os.homedir(), '.local', 'bin', 'claude-nonstop'), { force: true });
       fs.rmSync(appDir, { recursive: true, force: true });
+      fs.rmSync(runtime, { recursive: true, force: true });
     }
     out('- The claude-nonstop app is removed.');
   } else {

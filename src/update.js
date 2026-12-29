@@ -37,9 +37,9 @@ const releaseKeys = () => [...RELEASE_KEYS, ...(process.env.NODE_TEST_CONTEXT &&
 const signedText = (version, sha256) => `claude-nonstop ${version}\nsha256 ${sha256}\n`;
 const assetName = (version) => `claude-nonstop-${version}.tar.gz`;
 
-// True when `signature` (base64) over this version and digest was made by a release key.
-function verifySignature(version, sha256, signature) {
-  const message = Buffer.from(signedText(version, sha256));
+// True when `signature` (base64) over this text was made by a release key.
+function signedByUs(text, signature) {
+  const message = Buffer.from(text);
   let sig;
   try {
     sig = Buffer.from(String(signature).trim(), 'base64');
@@ -54,6 +54,8 @@ function verifySignature(version, sha256, signature) {
     }
   });
 }
+
+const verifySignature = (version, sha256, signature) => signedByUs(signedText(version, sha256), signature);
 
 const sha256File = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
@@ -200,7 +202,9 @@ function schedule(restart) {
     if (config.load().autoUpdate === false) return;
     try {
       const result = await checkAndInstall();
-      if (result.updated) restart();
+      if (result.updated) return restart();
+      // The notch and the app window of this version, if they couldn't be fetched before.
+      await require('./native').ensure();
     } catch (err) {
       log(`update check failed: ${err.message}`);
     }
@@ -211,4 +215,4 @@ function schedule(restart) {
   setInterval(run, 60 * 60 * 1000).unref();
 }
 
-module.exports = { installRelease, RELEASE_KEYS, signedText, assetName, verifySignature, isNewer, latestRelease, installTarball, checkAndInstall, checkNow, schedule, managedInstall };
+module.exports = { signedByUs, sha256File, installRelease, RELEASE_KEYS, signedText, assetName, verifySignature, isNewer, latestRelease, installTarball, checkAndInstall, checkNow, schedule, managedInstall };

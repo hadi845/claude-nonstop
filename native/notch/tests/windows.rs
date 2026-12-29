@@ -67,8 +67,8 @@ fn shows_what_the_gateway_says_and_comes_back_when_it_restarts() {
     wait("the number next to it", || t.size() == Some((106, 28)));
     g.send(&snapshot("working", r#","edge":"left""#));
     wait("the left edge", || t.area().is_some_and(|(x, _, w, h)| (x, w, h) == (0, 28, 72)));
-    g.send(&snapshot("working", r#","on":false"#));
-    wait("it to go when switched off", || t.area().is_none());
+    g.send(&snapshot("working", r#","hiddenUntil":4102444800000"#));
+    wait("it to go while it's hidden", || t.area().is_none());
     // The gateway goes away, and a new one starts on another port: found by its file alone.
     g.stop();
     let new = Gateway::start(&snapshot("idle", r#","edge":"right""#));
@@ -268,4 +268,17 @@ fn a_second_start_does_nothing_and_quit_ends_the_first() {
     assert!(n.child.try_wait().unwrap().is_none(), "the first one runs on");
     assert!(run(&["--quit"]).success());
     wait("it to end", || n.child.try_wait().unwrap().is_some());
+}
+
+#[test]
+fn after_an_update_the_new_one_takes_over() {
+    let (g, mut n, _t) = started("idle", "");
+    let mut new = std::process::Command::new(NOTCH).arg("--replace").env("CLAUDE_NONSTOP_HOME", &n.home).spawn().unwrap();
+    wait("the old one to end", || n.child.try_wait().unwrap().is_some());
+    wait("the new one's window", || !touch_of(new.id()).0.is_invalid() && touch_of(new.id()).area().is_some());
+    // Both switched off: it ends by itself.
+    g.send(&snapshot("idle", r#","on":false"#));
+    wait("it to end when switched off", || new.try_wait().unwrap().is_some());
+    let said = std::process::Command::new(NOTCH).arg("--version").output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&said.stdout).trim(), format!("claude-nonstop-notch {}", env!("CARGO_PKG_VERSION")));
 }

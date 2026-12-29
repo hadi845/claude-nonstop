@@ -59,7 +59,7 @@ Made without asking, as `native/BRIEF.md` says. Newest last.
 30. **Where there's room is asked of the accessibility tree.** On Windows 11 the taskbar's own windows report wrong places: here the buttons ended at 1137 and its window said 1049. The accessibility tree has every button's real place. It's asked on a short-lived thread, and only after Explorer has reported a change, so it costs nothing in between. If it doesn't answer, the middle is worked out from the Start button.
 31. **"Left" is the first gap from the left that's wide enough.** With centred buttons that's the far left, or beside Windows' weather button. With left-aligned buttons it's right after them. "Right" is only beside the notification area: anywhere else it would jump about as apps open.
 32. **On a light taskbar the widget has a dark plate.** White rings and numbers can't be seen on it otherwise. The plate and its colour are the design's own (`TaskbarWidget.dc.html`, `ground`).
-33. **The blur behind the glass panel is Windows' own** (`DWMWA_USE_HOSTBACKDROPBRUSH`, Windows 11), made when the panel opens. The design also raises the colours' saturation to 150%, which this doesn't do: the glass is slightly calmer than drawn. Without transparency effects, in battery saver and on Windows 10 the panel is solid dark.
+33. **The blur behind the glass panel is Windows' own** (`DWMWA_USE_HOSTBACKDROPBRUSH`, Windows 11), made when the panel opens. The design also raises the colours' saturation to 150%, which this didn't do at first (it does now: 52). Without transparency effects, in battery saver and on Windows 10 the panel is solid dark.
 34. **A panel that opened by itself closes after 10 seconds,** or as soon as Claude has its answer, unless the pointer is on it.
 35. **A panel opened with a click** closes when the pointer leaves it, with a second click on the widget, or when another window comes to the front. After the click there's 0.9 s to get from the widget to the panel.
 36. **With one ring, its number is what runs out first,** the session or the week, because that's what the ring shows.
@@ -79,3 +79,25 @@ Made without asking, as `native/BRIEF.md` says. Newest last.
 47. **"Choose several at once" stays beside the design's list of connectors.** Every change of connectors asks for permission once on Windows, so adding five one by one would ask five times.
 48. **The chosen chat a merge continues is the first one picked,** as drawn. It used to be a new chat, which is still a choice.
 49. **Fonts are served without signing in.** They're public files, and the browser fetches them before anything else.
+
+## Step 6
+
+50. **The window is made with wry and tao, not with Tauri.** They're the two crates Tauri itself is made of: a window, and the system's own web view in it. The rest of Tauri is for apps that bring their own pages, talk to Rust through commands and update themselves, and this window does none of that. Without it the program is 0.8 MB, has no permission system to get wrong, and nothing in the page can reach further than four window buttons.
+51. **The page can say seven words to the window:** minimise, maximise, drag, pull the top edge, try again, close. Anything else is ignored. It's told only which kind of window it's in. The window goes nowhere but to the gateway's own address. Links that lead out open in the browser, and only if they're `https`.
+52. **The desktop shows through a blur of our own, not Acrylic.** Acrylic brings its own tint and grain, loses its blur when the window isn't in front, and is the one Tauri's documentation calls slow. The blur here is what Windows gives the notch's panel as well (`native/glass`). Dragged with a real mouse, the window stays at most 8 pixels behind the pointer, so nothing has to change while it moves. This replaces decision 33: colours are now 1.5 times as strong as in the desktop, as designed, and bright parts are held back so that text stays readable over a white window.
+53. **The window's corners are the ones Windows gives every window,** about 8 pixels instead of 20. With its own corners it would lose the system's shadow, snapping and resizing.
+54. **In the window, "In use" is a lighter orange,** and in light mode the window is a little less clear. Otherwise the text wouldn't reach 4.5 to 1 over every wallpaper.
+55. **The scroll bar lies over the page,** so the window's buttons stay in the corner.
+56. **A second start only brings the window forward.** It knocks at the first one through an event (Windows) or a socket (macOS, Linux) that only the same person can use.
+57. **`native/gate` and `native/glass` are crates of their own,** because the notch and the window both need them.
+
+## Step 7
+
+58. **Both programs always have the same path,** `~/.claude-nonstop/native/`, instead of a folder for each version. A pin on the taskbar, a Start menu entry or a firewall rule would break with every update otherwise. The spec had left this open.
+59. **The gateway starts the notch.** One thing starts at login, not two that wait for each other. Switching "Start at login" off covers both.
+60. **The notch program ends when the notch and the widget are both off.** Nothing to show, so nothing runs.
+61. **A new gateway fetches its programs itself, 12 seconds after it starts,** instead of the old one fetching them before the update. That also works for the update from version 1.27, which knows nothing of them, and for a first download that failed.
+62. **Each new program is started once with `--version` before it's used.** A program that can't start here, because a system library is missing, never replaces one that works.
+63. **CI builds the programs, the publisher signs them.** The release key stays where it was. `scripts/release.js` takes only what CI built from exactly the commit that's released.
+64. **Uninstalling now also deletes the Node.js the installer brought,** and `--purge` deletes the small files that used to stay behind.
+65. **Copies installed with npm get the programs too.** Their signature is checked the same way.

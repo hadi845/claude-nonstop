@@ -5,12 +5,14 @@
 | Part | Made with | Runs |
 |---|---|---|
 | Gateway (`src/`) | Node, no dependencies | At login today. From step 8, only while something uses it |
-| Notch and widget (`native/notch`) | Rust, no webview | Always, asleep until an event |
-| App window (`native/app`) | Tauri 2, shows the gateway's page | Only while the window is open |
+| Notch and widget (`native/notch`) | Rust, no webview | While one of them is on, asleep until an event |
+| App window (`native/app`) | Rust with the system's web view, shows the gateway's page | Only while the window is open |
 
 The gateway stays in Node. It is about 11,600 lines that work and are tested, and it can sleep instead of being rewritten.
 
-## Folders to create
+The gateway starts at login and starts the notch. `install.md` says how the native programs get onto a computer.
+
+## Folders
 
 ```
 native/
@@ -18,7 +20,10 @@ native/
   core/             no OS calls: data model, state colours, shape, drawing to a bitmap
   notch/            the always-on program (binary: claude-nonstop-notch)
     src/win/  src/mac/  src/linux/
-  app/              the window (binary: claude-nonstop-app). Tauri is a dependency here only
+  app/              the window (binary: claude-nonstop-app). A web view is a dependency here only
+  gate/             talking to the gateway, and starting it. Both programs use it
+  glass/            the blurred desktop behind a window, on Windows
+  measure/          what a program costs, for the budget test
 ```
 
 `core` draws icons, rings, the notch shape and the panel into bitmaps, so they look the same on every system. Each platform folder does only four things: make the window, hand bitmaps to the system compositor, take input, and learn what is under the notch.

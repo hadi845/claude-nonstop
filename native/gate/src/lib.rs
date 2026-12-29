@@ -16,6 +16,55 @@ pub struct Address {
     token: String,
 }
 
+impl Address {
+    /// The gateway's own page, without anything secret in it.
+    pub fn origin(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+}
+
+/// Starts the gateway with claude-nonstop's own command, when nothing answers.
+pub fn start() -> io::Result<()> {
+    let command = home().join("bin").join(if cfg!(windows) { "claude-nonstop.cmd" } else { "claude-nonstop" });
+    // Where the installer put it on macOS and Linux, or wherever the terminal finds it.
+    let user = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/bin/claude-nonstop"));
+    let command = if command.exists() { command } else { user.filter(|c| !cfg!(windows) && c.exists()).unwrap_or(command) };
+    // Windows runs a .cmd through another program, which would be the only one to notice.
+    if !command.exists() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, format!("{} isn't there", command.display())));
+    }
+    let mut c = std::process::Command::new(command);
+    c.args(["serve", "--background"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const NO_WINDOW: u32 = 0x0800_0000;
+        c.creation_flags(NO_WINDOW);
+    }
+    // Reaped by its own thread: it goes to the background and ends at once.
+    let mut child = c.spawn()?;
+    std::thread::Builder::new().stack_size(64 * 1024).spawn(move || child.wait())?;
+    Ok(())
+}
+
+/// The app's window, which lies beside this program. None when it isn't installed.
+pub fn app() -> Option<PathBuf> {
+    let name = if cfg!(windows) { "claude-nonstop-app.exe" } else if cfg!(target_os = "macos") { "claude-nonstop.app/Contents/MacOS/claude-nonstop-app" } else { "claude-nonstop-app" };
+    std::env::current_exe().ok().map(|e| e.with_file_name(name)).filter(|a| a.exists())
+}
+
+/// Starts it on its own feet: it goes on when this program ends, and holds on to nothing of it.
+pub fn open_app(app: PathBuf) -> io::Result<u32> {
+    use std::process::Stdio;
+    let mut child = std::process::Command::new(app).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    let id = child.id();
+    #[cfg(unix)]
+    std::thread::Builder::new().stack_size(64 * 1024).spawn(move || child.wait())?;
+    #[cfg(windows)]
+    let _ = &mut child;
+    Ok(id)
+}
+
 /// The folder claude-nonstop keeps its things in.
 pub fn home() -> PathBuf {
     if let Some(h) = std::env::var_os("CLAUDE_NONSTOP_HOME").filter(|h| !h.is_empty()) {

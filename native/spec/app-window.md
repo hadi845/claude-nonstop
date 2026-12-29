@@ -46,13 +46,15 @@ Update `DESIGN.md` and `PRODUCT.md` to describe the new look when it is done.
 
 ## Step 6: the window
 
-`native/app`, Tauri 2.
+`native/app`, with wry and tao: the window and the system's own web view that Tauri is made of, without the rest of it.
 
 - It loads the gateway's page at its local address. It asks the gateway for a one-time link with the notch token (`POST /api/app-link`), and opens that. The link works once, for 30 seconds, and sets the same cookie as `claude-nonstop ui`. The token never appears in the address, on a command line or in a log.
-- The page may use four window functions: minimise, maximise, close, drag. Nothing else from Tauri is open to it. Limit them to the gateway's address.
+- The page may press the title bar's buttons, drag the window and pull its top edge (`window.__CN_INVOKE__`). Nothing else is open to it, and only at the gateway's address. The window goes nowhere else: links that lead out open in the browser.
 - No system title bar. The page draws its own, only when it runs in the window.
-- **Glass.** The desktop must show through. Use Acrylic on Windows and vibrancy on macOS. Tauri's documentation warns that Acrylic can be slow while dragging and resizing on some Windows versions, so test it. If it is, switch to Mica while moving. On Linux, use a transparent window where the desktop supports it, and a solid dark one elsewhere.
+- **Glass.** The desktop shows through, blurred by Windows' own compositor (`native/glass`): colours 1.5 times as strong, bright parts held back so text stays readable over a white window. Where that isn't possible, the window is solid and dark. macOS has vibrancy. Linux has a clear window where the desktop supports it, and a solid dark one elsewhere.
 - **Closing ends the process.** Not hidden, not in the tray. The gateway, notch and widget keep running.
-- One window only: opening again brings it forward. It remembers its size and place.
-- It opens from the Start menu, "Open app" in the panel, and `claude-nonstop ui`. `claude-nonstop ui --browser` keeps the old way, and is used by itself when the app isn't installed.
-- If the gateway isn't answering, start it and show a plain "Starting" screen. After 10 seconds, say what is wrong and offer Try again.
+- One window only: opening again brings it forward. It remembers its size and place, and comes back to where it can be seen if a screen is gone.
+- It opens from the Start menu, "Open app" in the panel, and `claude-nonstop ui`. `claude-nonstop ui --browser` keeps the old way, and is used by itself when the app isn't installed, or when Windows has no web view.
+- If the gateway isn't answering, it starts it and shows a plain "Starting" screen. After 10 seconds it says what is wrong and offers Try again.
+- `--quit` closes an open window, `--start-menu on|off` adds or removes the Start menu entry, `--version` says its version. There are no other options.
+- Its web view keeps its files in `app-data` in the claude-nonstop folder, and its log is `app.log`.

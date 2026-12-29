@@ -12,22 +12,17 @@ path = "src/main.rs"
 
 [dependencies]
 notch-core = { path = "../core" }
+gate = { path = "../gate" }
 
 # Windows' own interfaces: windows, the compositor, events and the accessibility tree.
 # Part of the crate below; its macro for the accessibility tree wants it by name.
 [target.'cfg(windows)'.dependencies]
 windows-core = "0.62"
-windows-numerics = "0.3"
+glass = { path = "../glass" }
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.62"
 features = [
-  "Foundation",
-  "Foundation_Collections",
-  "Foundation_Numerics",
-  "Graphics",
-  "System",
-  "UI_Composition_Desktop",
   "Win32_Foundation",
   "Win32_Graphics_DirectComposition",
   "Win32_Graphics_Dwm",
@@ -49,7 +44,6 @@ features = [
   "Win32_System_Threading",
   "Win32_System_Time",
   "Win32_System_Variant",
-  "Win32_System_WinRT_Composition",
   "Win32_UI_Accessibility",
   "Win32_UI_HiDpi",
   "Win32_UI_Input_KeyboardAndMouse",
@@ -58,8 +52,8 @@ features = [
 ]
 
 [build-dependencies]
-# Puts the manifest into the program: per-monitor scaling, and layered child windows (Windows 8+).
-embed-manifest = "1.4"
+# Puts the icon, the manifest and the version into the program.
+winresource = "0.1"
 
 [dev-dependencies]
 measure = { path = "../measure" }

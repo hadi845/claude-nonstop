@@ -255,6 +255,7 @@ async function serve({ port } = {}) {
   // Reverse tunnels for the desktop app's SSH sessions, kept up while the server runs and
   // matched to the settings whenever they change.
   const ssh = require('./ssh');
+  const native = require('./native');
   if (renewed) {
     for (const host of ctx.current().cfg.sshHosts || []) {
       const r = ssh.prepare(host);
@@ -266,6 +267,8 @@ async function serve({ port } = {}) {
   const watched = [
     watchFile(paths.CONFIG, () => {
       ssh.reconcile(config.load());
+      // Switched on in the settings: the notch starts. Switched off, it ends by itself.
+      native.follow(config.load());
       live.changed();
     }),
     // Setup may add the short names while the server runs; pick them up when it does.
@@ -294,6 +297,13 @@ async function serve({ port } = {}) {
   }));
   // A watch can miss a change (on a network drive, say): look once when a page or the notch opens.
   ctx.lookAgain = () => watched.forEach((w) => w.look());
+
+  // The notch and the widget start with the gateway, so there's one thing that starts at login.
+  // After an update, or where they couldn't be fetched yet, theirs is fetched a little later.
+  if (process.env.CLAUDE_NONSTOP_NO_NATIVE !== '1') {
+    native.follow(ctx.current().cfg);
+    setTimeout(() => native.ensure(), Number(process.env.CLAUDE_NONSTOP_NATIVE_DELAY_MS || 12000)).unref();
+  }
 
   // Find out where every account and key stands. The gateway starts at login, so give the
   // network a few seconds to come up first.

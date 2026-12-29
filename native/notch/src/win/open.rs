@@ -1,15 +1,17 @@
 //! The open panel on the screen. It's made when it opens and let go when it has closed, so it
 //! costs nothing in between.
 
-use super::compose::{Clip, Composer, Group, Picture, Stage};
+use super::compose::{Clip, Composer, Group, Picture, Stage, PICTURES};
+use glass::{Glass, Tone};
 use super::face::icon_pictures;
-use super::glass::Glass;
 use notch_core::draw::{self, HALO};
 use notch_core::model::Edge;
 use notch_core::motion::{Moves, Spring};
 use notch_core::panel::{self, Body, Element, IconSpot, Panel, SHADOW};
 use notch_core::place::Area;
 use windows::core::Result;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Closed and open, as the panel moves from one to the other.
 #[derive(Clone, Debug)]
@@ -29,6 +31,38 @@ pub struct Frame {
 /// Draws the panel on black, glass, or solid ground.
 pub type Draw<'a> = &'a dyn Fn(Body) -> Panel;
 
+/// The blurred desktop: in a window of its own, right behind the one with the pictures.
+struct Pane {
+    glass: Glass,
+    hwnd: HWND,
+}
+
+impl Pane {
+    /// `window` is the pictures' window, `open` the panel inside it, both on the screen.
+    fn new(composer: &Composer, window: Area, open: Area, round: f32) -> Result<Pane> {
+        unsafe {
+            let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT;
+            let hwnd = CreateWindowExW(ex, PICTURES, None, WS_POPUP, window.x as i32, window.y as i32, window.w as i32, window.h as i32, None, None, Some(composer.inst), None)?;
+            match Glass::new(hwnd, (open.x - window.x, open.y - window.y), (open.w, open.h), round, Tone { color: 1.5, white: 0.85 }) {
+                Ok(glass) => Ok(Pane { glass, hwnd }),
+                Err(e) => {
+                    let _ = DestroyWindow(hwnd);
+                    Err(e)
+                }
+            }
+        }
+    }
+    fn behind(&self, pictures: HWND) {
+        let _ = unsafe { SetWindowPos(self.hwnd, Some(pictures), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW) };
+    }
+}
+
+impl Drop for Pane {
+    fn drop(&mut self) {
+        let _ = unsafe { DestroyWindow(self.hwnd) };
+    }
+}
+
 /// The panel's body, behind what it says.
 enum Shape {
     /// Black, growing out of the closed notch.
@@ -40,7 +74,7 @@ enum Shape {
         before: Group,
     },
     /// Glass, rising above the taskbar as a whole.
-    Glass { all: Group, glass: Option<Glass>, down: f32 },
+    Glass { all: Group, glass: Option<Pane>, down: f32 },
 }
 
 pub struct Open {
@@ -73,7 +107,7 @@ impl Open {
         let window = Area::new(frame.open.x - room, frame.open.y - room, frame.open.w + 2.0 * room, frame.open.h + 2.0 * room);
         stage.place(window.x as i32, window.y as i32, window.w as i32, window.h as i32);
         let glass = match frame.glass {
-            Some(true) => match Glass::new(composer.inst, window, frame.open, panel::ROUND * s) {
+            Some(true) => match Pane::new(composer, window, frame.open, panel::ROUND * s) {
                 Ok(g) => Some(g),
                 Err(e) => {
                     crate::log(&format!("no glass, a dark panel instead: {e}"));
@@ -209,7 +243,8 @@ impl Open {
                 all.scale(&size, &size, room + f.open.w / 2.0, room + f.open.h / 2.0)?;
                 all.fade(&light)?;
                 if let Some(g) = glass {
-                    g.play(room, &down, &size, &light)?;
+                    let seconds = if f.gently { spring.time() as f64 } else { 0.0 };
+                    g.glass.play(seconds, |k| { let t = k as f64 * seconds; (room + down.at(t), size.at(t), light.at(t)) })?;
                 }
                 self.composer.show();
                 return Ok(ms);

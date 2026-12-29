@@ -166,6 +166,9 @@ body::before {
     var(--ground);
 }
 :root[data-window] body::before { background: var(--window); }
+/* The brightest thing that can be behind the window still leaves every word at 4.5 to 1. */
+:root[data-window][data-theme="dark"] .row[data-live] .row-state { color: #ffc08f; }
+:root[data-window][data-theme="light"] { --window: rgba(255, 249, 244, 0.84); --orange-text: #963b00; }
 body:has(dialog[open]) { overflow: hidden; }
 body.dragging, body.dragging * { cursor: grabbing !important; user-select: none; -webkit-user-select: none; }
 ::selection { background: rgba(255, 122, 26, 0.4); }
@@ -204,8 +207,9 @@ code { font-family: var(--mono); font-size: 0.92em; padding: 1px 5px; border-rad
 .status.live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .status .spinner { width: 14px; height: 14px; }
 /* The window's own buttons, only where there's a window. */
+.win-edge { position: fixed; left: 0; right: 0; top: 0; height: 5px; z-index: 70; cursor: ns-resize; }
 .win-btns { display: none; }
-:root[data-window] .top-in { max-width: none; padding-right: 6px; }
+:root[data-window] .top-in { max-width: none; padding-right: 6px; user-select: none; -webkit-user-select: none; }
 :root[data-window] .win-btns { display: flex; }
 :root[data-window="mac"] .win-btns { display: none; }
 :root[data-window="mac"] .top-in { padding-left: 84px; }
@@ -636,9 +640,9 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; margin:
   <symbol id="i-box" viewBox="0 0 20 20"><path d="M10 2l7 4v8l-7 4-7-4V6zM3 6l7 4 7-4M10 10v8"/></symbol>
 </svg>
 
-<header class="top" id="toolbar" data-tauri-drag-region>
-  <div class="top-in" data-tauri-drag-region>
-    <div class="brand" id="app-icon" data-tauri-drag-region>
+<header class="top" id="toolbar">
+  <div class="top-in">
+    <div class="brand" id="app-icon">
       <svg viewBox="0 0 26 16" aria-hidden="true">
         <path class="loop" id="ai-loop" pathLength="100" d="M13 8C10.5 4.5 9 2.5 6.5 2.5a5.5 5.5 0 0 0 0 11C9 13.5 10.5 11.5 13 8s4-5.5 6.5-5.5a5.5 5.5 0 0 1 0 11C17 13.5 15.5 11.5 13 8Z"/>
         <path class="glint" id="ai-glint" pathLength="100" d="M13 8C10.5 4.5 9 2.5 6.5 2.5a5.5 5.5 0 0 0 0 11C9 13.5 10.5 11.5 13 8s4-5.5 6.5-5.5a5.5 5.5 0 0 1 0 11C17 13.5 15.5 11.5 13 8Z"/>
@@ -651,7 +655,7 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; margin:
       <button type="button" role="tab" id="tab-apps" aria-controls="view-apps" aria-selected="false" data-view="apps" tabindex="-1">Apps</button>
       <button type="button" role="tab" id="tab-settings" aria-controls="view-settings" aria-selected="false" data-view="settings" tabindex="-1">Settings</button>
     </div>
-    <div class="top-end" data-tauri-drag-region>
+    <div class="top-end">
       <span class="status live" id="pill" role="status"><span id="pill-text">Connecting…</span></span>
       <div class="win-btns" id="win-btns">
         <button type="button" data-act="window" data-value="minimize" aria-label="Minimize"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 6h10"/></svg></button>
@@ -795,6 +799,7 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; margin:
       <div class="settings-body">
         <div id="panel-notch" role="tabpanel" aria-labelledby="set-notch">
           <h1 class="title">Notch and widget</h1>
+          <div class="card" id="native-note" role="status" hidden><div class="set"><div><div class="name">Not on this computer yet</div><div class="sub" id="native-why"></div></div><button class="btn" type="button" data-act="get-native" id="get-native" data-fk="get-native">Install</button></div></div>
           <div class="scene" id="scene" aria-label="How it looks"></div>
           <div class="cards">
             <section class="card" id="notch-card" aria-labelledby="notch-title"></section>
@@ -1998,6 +2003,14 @@ function renderSettings() {
   if (!ui.updateSaid) $('#updates-sub').textContent = `Checked every hour. You have ${S.version}`;
   $('#check-update').disabled = busy.has('update');
   $('#check-update').innerHTML = busy.has('update') ? `${SPINNER}Checking…` : 'Check now';
+  // Without the notch these settings are kept for later, and the page says why nothing shows.
+  const native = S.native || { notch: true };
+  const getting = busy.has('native') || native.installing;
+  $('#native-note').hidden = Boolean(native.notch) && !getting;
+  $('#native-why').textContent = getting ? 'Downloading the notch and the app window. This takes a moment.' : native.why || 'These settings count as soon as the notch is installed. Everything else works without it.';
+  $('#get-native').hidden = !native.available;
+  $('#get-native').disabled = getting;
+  $('#get-native').innerHTML = getting ? `${SPINNER}Installing…` : 'Install';
   $('#address').textContent = location.host;
   $('#closing').textContent = document.documentElement.dataset.window ? 'Quits the app' : 'Closes the page';
   $('#version').textContent = `Version ${S.version}`;
@@ -3923,6 +3936,11 @@ const actions = {
     ui.updateSaid = true;
     $('#updates-sub').textContent = r.updated ? `Updated to ${r.version}. It starts in a moment.` : r.note ? `You have ${r.version}, ${r.note.replace(/`/g, '')}` : `You have ${r.version}, the newest one`;
   }),
+  'get-native': () => withBusy('native', async () => {
+    const r = await api('POST', '/api/native');
+    S.native = r.native;
+    toast(r.ok ? 'The notch and the app window are installed.' : r.why, !r.ok);
+  }),
   step: (id, el) => {
     const input = document.getElementById(id);
     const by = Number(el.dataset.value);
@@ -4233,6 +4251,39 @@ document.addEventListener('keydown', (ev) => {
   [order[i], order[j]] = [order[j], order[i]];
   saveOrder(order, key);
 });
+
+// In the app's own window the bar at the top is its title bar: drag it, or press it twice to
+// fill the screen. The very top edge pulls the window larger. (macOS has all of that itself,
+// except the dragging.)
+const ownWindow = document.documentElement.dataset.window;
+if (ownWindow) {
+  const tell = (what) => window.__CN_INVOKE__ && window.__CN_INVOKE__(what);
+  if (ownWindow !== 'mac') {
+    const edge = document.createElement('div');
+    edge.className = 'win-edge';
+    edge.addEventListener('mousedown', (e) => { if (e.button === 0) { e.preventDefault(); tell('resize_top'); } });
+    document.body.append(edge);
+  }
+  // It's dragged only once the pointer moves: a drag that began at once would swallow the
+  // second press of a double click.
+  const bar = $('#toolbar');
+  const empty = (e) => e.button === 0 && !e.target.closest('button, a, input, .seg');
+  let from = null;
+  bar.addEventListener('mousedown', (e) => {
+    if (!empty(e)) return;
+    e.preventDefault();
+    if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+    from = { x: e.screenX, y: e.screenY };
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!from || !(e.buttons & 1)) { from = null; return; }
+    if (Math.hypot(e.screenX - from.x, e.screenY - from.y) < 3) return;
+    from = null;
+    tell('drag');
+  });
+  window.addEventListener('mouseup', () => { from = null; });
+  bar.addEventListener('dblclick', (e) => { if (empty(e)) tell('toggle_maximize'); });
+}
 
 const toolbar = $('#toolbar');
 window.addEventListener('scroll', () => toolbar.classList.toggle('scrolled', window.scrollY > 2), { passive: true });

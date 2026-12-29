@@ -3,7 +3,6 @@
 
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
-mod gateway;
 mod options;
 #[cfg(windows)]
 mod win;
@@ -17,7 +16,7 @@ pub fn log(message: &str) {
         return;
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(gateway::home().join("notch.log")) {
+    if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(gate::home().join("notch.log")) {
         let _ = writeln!(f, "{now} {message}");
     }
 }
@@ -30,6 +29,9 @@ fn main() {
             std::process::exit(2);
         }
     };
+    if options.version {
+        return println!("claude-nonstop-notch {}", env!("CARGO_PKG_VERSION"));
+    }
     #[cfg(windows)]
     let code = win::run(options);
     #[cfg(not(windows))]

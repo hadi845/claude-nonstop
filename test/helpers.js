@@ -30,6 +30,8 @@ function isolate() {
     CLAUDE_NONSTOP_NO_TLS: '1',
     CLAUDE_NONSTOP_NO_STARTUP_CHECK: '1',
     CLAUDE_NONSTOP_NO_NOTIFY: '1',
+    // Nor are the notch and the app window fetched or started by a test that isn't about them.
+    CLAUDE_NONSTOP_NO_NATIVE: '1',
     CLAUDE_NONSTOP_DESKTOP_MANAGED: '0',
     // Whether the internet works is asked of a dead address, never of a real service.
     CLAUDE_NONSTOP_INTERNET_CHECK: 'http://127.0.0.1:1',

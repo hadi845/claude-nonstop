@@ -34,7 +34,7 @@ fn stays_within_the_budget() {
     let cases = [
         (snapshot("idle", ""), Limit { what: "nothing happening", cpu_ms: 5.0, wakeups: 5, private_mb: MEMORY }),
         (snapshot("working", ""), Limit { what: "icon moving", cpu_ms: 30.0, wakeups: u64::MAX, private_mb: MEMORY }),
-        (snapshot("working", r#","on":false"#), Limit { what: "switched off", cpu_ms: 5.0, wakeups: 5, private_mb: MEMORY }),
+        (snapshot("working", r#","hiddenUntil":4102444800000"#), Limit { what: "hidden", cpu_ms: 5.0, wakeups: 5, private_mb: MEMORY }),
         (snapshot("idle", r#","size":"thin""#), Limit { what: "thin line", cpu_ms: 5.0, wakeups: 5, private_mb: MEMORY }),
         (with_widget("idle", "", ""), Limit { what: "notch and widget", cpu_ms: 5.0, wakeups: 5, private_mb: MEMORY }),
         (with_widget("working", "", r#","look":"all","numbers":true"#), Limit { what: "both, moving", cpu_ms: 30.0, wakeups: u64::MAX, private_mb: MEMORY }),

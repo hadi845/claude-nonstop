@@ -181,6 +181,8 @@ function snapshot(ctx) {
     order: relay.lines(cfg, v.keys).map((l) => relay.lineId(l.type, l.item.id)),
     pinned: cfg.pinned || null,
     settings: { cooldownMinutes: cfg.cooldownMinutes, accountRecheckMinutes: cfg.accountRecheckMinutes, models: cfg.models, modelChoices: modelChoices(cfg, s), efforts: cfg.efforts, effortChoices: Object.fromEntries(['anthropic', 'openai', 'gemini'].map((id) => [id, providers.byId(id).efforts])), codexAuthFound: Boolean(openaiAuth.readCodexAuth()), desktopStrictSandbox: Boolean(cfg.desktopStrictSandbox), desktopSsh: cfg.desktopSsh !== false, desktopConnectors: (cfg.desktopConnectors || []).map((e) => ({ ...e, signIn: require('./connectorcatalog').describeAuth(e, v) })), desktopAccount: cfg.desktopAccount || 'default', desktopAlerts: cfg.desktopAlerts !== false, notch: cfg.notch, widget: cfg.widget },
+    // The notch with the widget, and the app window: whether they're on this computer.
+    native: require('./native').status(),
     traffic: events.stats(),
     shell: shell.status(),
     service: service.status(),
@@ -795,6 +797,8 @@ async function route(method, pathname, body, ctx) {
     else shell.uninstall();
     return shell.status();
   }
+  // The notch and the app window, asked for in the settings.
+  if (area === 'native' && method === 'POST' && !id) return { ...(await require('./native').ensure()), native: require('./native').status() };
   if (area === 'update' && method === 'POST' && !id) return require('./update').checkNow();
   if (area === 'merge' && method === 'POST' && !id) return mergeChatsNow(body);
   if (area === 'jobs' && id) {

@@ -25,6 +25,9 @@ pub struct Options {
     pub bar: Option<String>,
     /// Asks the one that's running to end.
     pub quit: bool,
+    /// Ends the one that's running and takes its place: after an update.
+    pub replace: bool,
+    pub version: bool,
 }
 
 impl Options {
@@ -75,6 +78,8 @@ impl Options {
                 "--numbers" => o.numbers = true,
                 "--open" => o.open = true,
                 "--quit" => o.quit = true,
+                "--replace" => o.replace = true,
+                "--version" => o.version = true,
                 other => return Err(format!("{other} isn't something it knows")),
             }
         }

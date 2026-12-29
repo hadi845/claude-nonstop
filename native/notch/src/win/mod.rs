@@ -5,13 +5,12 @@ mod access;
 mod bar;
 mod compose;
 mod face;
-mod glass;
 mod open;
 mod sessions;
 mod system;
 mod under;
 
-use crate::gateway::{self, News};
+use gate::News;
 use crate::options::Options;
 use compose::{Composer, PICTURES};
 use face::{Face, Look};
@@ -27,13 +26,13 @@ use std::collections::HashMap;
 use std::cell::RefCell;
 use system::{Screen, WallClock};
 use windows::core::{w, Result, PCWSTR};
-use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WAIT_TIMEOUT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{RegisterPowerSettingNotification, POWERBROADCAST_SETTING};
 use windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
 use windows::Win32::System::SystemServices::{GUID_CONSOLE_DISPLAY_STATE, GUID_POWER_SAVING_STATUS};
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SendInput, SetCapture, TrackMouseEvent, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -647,7 +646,7 @@ impl App {
             return;
         }
         let _ = std::thread::Builder::new().stack_size(128 * 1024).spawn(move || {
-            if let Some(a) = gateway::address() {
+            if let Some(a) = gate::address() {
                 let _ = a.request(method, path, &body);
             }
         });
@@ -905,7 +904,11 @@ impl App {
                 self.before = HWND::default();
                 self.close();
             }
-            Action::Start => start_gateway(),
+            Action::Start => {
+                if let Err(e) = gate::start() {
+                    crate::log(&format!("couldn't start the gateway: {e}"));
+                }
+            }
         }
     }
 
@@ -915,13 +918,24 @@ impl App {
         }
     }
 
-    /// Opens the page with a link that works once: the token itself never leaves this program.
+    /// Opens the app's window, which lies beside this program. Without it, the page opens in the
+    /// browser, with a link that works once: the token itself never leaves this program.
     fn open_app(&self) {
         if self.options.demo.is_some() {
             return;
         }
+        if let Some(app) = gate::app() {
+            match gate::open_app(app) {
+                Ok(id) => {
+                    // The click was here, so only we may let the window come to the front.
+                    let _ = unsafe { AllowSetForegroundWindow(id) };
+                    return;
+                }
+                Err(e) => crate::log(&format!("couldn't open the app: {e}")),
+            }
+        }
         let _ = std::thread::Builder::new().stack_size(192 * 1024).spawn(|| {
-            let link = gateway::address().and_then(|a| a.request("POST", "/api/app-link", "{}").ok()).filter(|(status, _)| *status == 200);
+            let link = gate::address().and_then(|a| a.request("POST", "/api/app-link", "{}").ok()).filter(|(status, _)| *status == 200);
             if let Some(url) = link.and_then(|(_, body)| Json::parse(&body)?.get("url").text().map(str::to_string)) {
                 system::open(&url);
             }
@@ -1007,6 +1021,11 @@ impl App {
                 if let Some(s) = Snapshot::parse(&text) {
                     self.connected = true;
                     self.take(s);
+                    // Both switched off: nothing is left to show, so nothing is left running. The
+                    // gateway starts it again when one of them is switched on.
+                    if !(self.set.on || self.widget.on) {
+                        return false;
+                    }
                 }
             }
             Event::News(None) => {
@@ -1206,20 +1225,10 @@ impl App {
     }
 }
 
-/// Starts the gateway with claude-nonstop's own command, when nothing answers.
-fn start_gateway() {
-    use std::os::windows::process::CommandExt;
-    const NO_WINDOW: u32 = 0x0800_0000;
-    let command = gateway::home().join("bin").join("claude-nonstop.cmd");
-    if let Err(e) = std::process::Command::new(command).args(["serve", "--background"]).creation_flags(NO_WINDOW).spawn() {
-        crate::log(&format!("couldn't start the gateway: {e}"));
-    }
-}
-
 /// A name for this person's copy: each claude-nonstop folder may have one notch.
 fn copy_name() -> String {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for b in gateway::home().to_string_lossy().to_lowercase().bytes() {
+    for b in gate::home().to_string_lossy().to_lowercase().bytes() {
         h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3);
     }
     format!("claude-nonstop-notch-{h:016x}")
@@ -1239,15 +1248,18 @@ unsafe fn start(options: Options) -> Result<()> {
     unsafe {
         let name = system::wide(copy_name());
         let title = PCWSTR(name.as_ptr());
-        if options.quit {
+        if options.quit || options.replace {
             if let Ok(running) = FindWindowW(TOUCH, title) {
                 let _ = PostMessageW(Some(running), WM_CLOSE, WPARAM(0), LPARAM(0));
             }
-            return Ok(());
+            if options.quit {
+                return Ok(());
+            }
         }
-        // One copy only: a second start does nothing.
-        let _one = CreateMutexW(None, false, title)?;
-        if options.demo.is_none() && GetLastError() == ERROR_ALREADY_EXISTS {
+        // One copy only: a second start does nothing. It waits a moment first, because the other
+        // one may be on its way out: switched off and on again, or being replaced.
+        let one = CreateMutexW(None, false, title)?;
+        if options.demo.is_none() && WaitForSingleObject(one, if options.replace { 10_000 } else { 2_000 }) == WAIT_TIMEOUT {
             return Ok(());
         }
         let inst: HINSTANCE = GetModuleHandleW(None)?.into();
@@ -1271,12 +1283,12 @@ unsafe fn start(options: Options) -> Result<()> {
                 let send = |m: u32, l: isize| {
                     let _ = PostMessageW(Some(HWND(to as *mut _)), m, WPARAM(0), LPARAM(l));
                 };
-                gateway::listen(
+                gate::listen(
                     |news| match news {
                         News::Snapshot(text) => send(NEWS, Box::into_raw(Box::new(text)) as isize),
                         News::Gone => send(GONE, 0),
                     },
-                    |seen| system::wait_for(&gateway::file(), seen),
+                    |seen| system::wait_for(&gate::file(), seen),
                 );
             });
         }

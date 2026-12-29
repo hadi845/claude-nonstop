@@ -111,7 +111,10 @@ impl Notch {
         if let Some(g) = g {
             tell(&home, g);
         }
-        let child = Command::new(NOTCH).args(args).env("CLAUDE_NONSTOP_HOME", &home).stdin(Stdio::null()).stdout(Stdio::null()).spawn().unwrap();
+        // In a folder of its own, where no app lies beside it: a test never opens a real window.
+        let program = home.join(PathBuf::from(NOTCH).file_name().unwrap());
+        std::fs::copy(NOTCH, &program).unwrap();
+        let child = Command::new(program).args(args).env("CLAUDE_NONSTOP_HOME", &home).stdin(Stdio::null()).stdout(Stdio::null()).spawn().unwrap();
         let n = Notch { child, home };
         if let Some(g) = g {
             wait("the notch to connect", || g.watchers() > 0);
@@ -127,7 +130,13 @@ impl Drop for Notch {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self.home);
+        // Windows holds on to a program's file for a moment after it ended.
+        for _ in 0..20 {
+            if std::fs::remove_dir_all(&self.home).is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
 
