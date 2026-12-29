@@ -27,7 +27,7 @@ test('uninstall --purge leaves nothing in its folder', { timeout: 60000 }, async
   const app = path.join(home, 'app');
   for (const dir of ['bin', 'src']) fs.cpSync(path.join(ROOT, dir), path.join(app, dir), { recursive: true });
   fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(app, 'package.json'));
-  const files = ['bin/claude-nonstop.cmd', 'runtime/node/node.txt', 'native/version', 'native/LICENSE', 'app-data/EBWebView/x', 'app.log', 'app-window.json', 'notch.json', 'notch.log', 'imports.json', 'imports-seen.json', 'merges.json', 'claude-version.json', 'clients.json', 'codex.json', 'ssh-tunnels.json', 'gateway.log', 'claude-nonstop.log.1', 'run/1.jsonl', 'bridge/x', 'shims/claude', 'profiles/a/x'];
+  const files = [...(process.platform === 'win32' ? ['bin/claude-nonstop.cmd'] : []), 'cache/x', 'memory.json', 'wake.json', 'door.json', 'runtime/node/node.txt', 'native/version', 'native/LICENSE', 'app-data/EBWebView/x', 'app.log', 'app-window.json', 'notch.json', 'notch.log', 'imports.json', 'imports-seen.json', 'merges.json', 'claude-version.json', 'clients.json', 'codex.json', 'ssh-tunnels.json', 'gateway.log', 'claude-nonstop.log.1', 'run/1.jsonl', 'bridge/x', 'shims/claude', 'profiles/a/x'];
   for (const f of files) {
     fs.mkdirSync(path.dirname(path.join(home, f)), { recursive: true });
     fs.writeFileSync(path.join(home, f), '{}');

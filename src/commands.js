@@ -144,9 +144,22 @@ async function ui(args = []) {
     return 0;
   }
   const url = `${uiUrl(cfg)}/auth?t=${encodeURIComponent(v.uiToken)}`;
-  if (!args.includes('--no-open') && openBrowser(url)) out(`Opened the claude-nonstop web UI. If no browser window appeared, open:\n  ${url}`);
+  // What the browser is started with can be seen by other programs, so it gets a link that works
+  // once. The lasting one is only printed.
+  if (!args.includes('--no-open') && openBrowser((await linkOnce(cfg, v)) || url)) out(`Opened the claude-nonstop web UI. If no browser window appeared, open:\n  ${url}`);
   else out(`Open the claude-nonstop web UI at:\n  ${url}`);
   return 0;
+}
+
+// A link to the page that works once, for 30 seconds.
+async function linkOnce(cfg, v) {
+  const r = await require('./http').request(`${gatewayUrl(cfg)}/api/app-link`, { method: 'POST', body: '{}', headers: { authorization: `Bearer ${v.notchToken}`, 'content-type': 'application/json' }, timeoutMs: 5000 });
+  try {
+    const { pathname, search } = new URL(JSON.parse(r.body).url);
+    return r.status === 200 ? `${uiUrl(cfg)}${pathname}${search}` : null;
+  } catch {
+    return null;
+  }
 }
 
 // The web UI's address, as the running server reported it: http://claude-nonstop.localhost
