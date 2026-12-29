@@ -3,10 +3,11 @@
 
 use super::compose::{Clip, Composer, Group, Picture, Stage};
 use super::face::icon_pictures;
+use super::glass::Glass;
 use notch_core::draw::{self, HALO};
 use notch_core::model::Edge;
 use notch_core::motion::{Moves, Spring};
-use notch_core::panel::{self, Element, IconSpot, Panel, SHADOW};
+use notch_core::panel::{self, Body, Element, IconSpot, Panel, SHADOW};
 use notch_core::place::Area;
 use windows::core::Result;
 
@@ -20,21 +21,35 @@ pub struct Frame {
     pub open: Area,
     /// Whether it may move there.
     pub gently: bool,
+    /// Above the taskbar, made of glass, instead of out of the notch. False: Windows shows no
+    /// transparency, so the panel is simply dark.
+    pub glass: Option<bool>,
+}
+
+/// Draws the panel on black, glass, or solid ground.
+pub type Draw<'a> = &'a dyn Fn(Body) -> Panel;
+
+/// The panel's body, behind what it says.
+enum Shape {
+    /// Black, growing out of the closed notch.
+    Notch {
+        shadow: Group,
+        clip: Clip,
+        flares: [Picture; 2],
+        /// The closed notch's icon and rings, which fade as the shape grows.
+        before: Group,
+    },
+    /// Glass, rising above the taskbar as a whole.
+    Glass { all: Group, glass: Option<Glass>, down: f32 },
 }
 
 pub struct Open {
     composer: Composer,
     stage: Stage,
     frame: Frame,
-    shadow: Group,
-    _dark: Picture,
-    body: Group,
-    clip: Clip,
-    _black: Picture,
-    flares: [Picture; 2],
-    /// The closed notch's icon and rings, which fade as the shape grows.
-    before: Group,
-    _before: Vec<Picture>,
+    shape: Shape,
+    /// Pictures that only have to stay there.
+    _kept: Vec<Picture>,
     content: Group,
     page: Picture,
     icons: Vec<Picture>,
@@ -42,6 +57,7 @@ pub struct Open {
     mark: Option<Picture>,
     moving: bool,
     pub elements: Vec<Element>,
+    body: Body,
 }
 
 fn part(k: f32, a: f32, b: f32) -> f32 {
@@ -49,9 +65,47 @@ fn part(k: f32, a: f32, b: f32) -> f32 {
 }
 
 impl Open {
-    /// `closed` is the picture of the closed notch, with its light around it.
-    pub fn new(composer: &Composer, frame: Frame, p: Panel, closed: &notch_core::raster::Bitmap, moving: bool) -> Result<Open> {
+    /// Above the taskbar. `down`: from how far below (or above) it comes, in units.
+    pub fn above(composer: &Composer, frame: Frame, draw: Draw, down: f32, moving: bool) -> Result<Open> {
         let s = frame.scale;
+        let stage = Stage::new(composer)?;
+        let room = (SHADOW * s).round();
+        let window = Area::new(frame.open.x - room, frame.open.y - room, frame.open.w + 2.0 * room, frame.open.h + 2.0 * room);
+        stage.place(window.x as i32, window.y as i32, window.w as i32, window.h as i32);
+        let glass = match frame.glass {
+            Some(true) => match Glass::new(composer.inst, window, frame.open, panel::ROUND * s) {
+                Ok(g) => Some(g),
+                Err(e) => {
+                    crate::log(&format!("no glass, a dark panel instead: {e}"));
+                    None
+                }
+            },
+            _ => None,
+        };
+        let all = Group::new(composer)?;
+        let dark = stage.picture(&panel::shadow(frame.edge, true, s))?;
+        all.add(&dark.visual);
+        let content = Group::new(composer)?;
+        content.at(room, room);
+        let body = if glass.is_some() { Body::Glass } else { Body::Solid };
+        let p = draw(body);
+        let page = stage.picture(&p.bitmap)?;
+        content.add(&page.visual);
+        all.add(&content.visual);
+        stage.root.add(&all.visual);
+        if let Some(g) = &glass {
+            g.behind(stage.hwnd);
+        }
+        let shape = Shape::Glass { all, glass, down: down * s };
+        let mut open = Open { composer: composer.clone(), stage, frame, shape, _kept: vec![dark], content, page, icons: Vec::new(), spots: Vec::new(), mark: None, moving, elements: p.elements, body };
+        open.icons(p.icons, moving)?;
+        Ok(open)
+    }
+
+    /// Out of the notch. `closed` is the picture of the closed notch, with its light around it.
+    pub fn new(composer: &Composer, frame: Frame, draw: Draw, closed: &notch_core::raster::Bitmap, moving: bool) -> Result<Open> {
+        let s = frame.scale;
+        let p = draw(Body::Black);
         let stage = Stage::new(composer)?;
         let room = (SHADOW * s).round();
         stage.place((frame.open.x - room) as i32, (frame.open.y - room) as i32, (frame.open.w + 2.0 * room) as i32, (frame.open.h + 2.0 * room) as i32);
@@ -62,7 +116,7 @@ impl Open {
         shadow.add(&dark.visual);
         stage.root.add(&shadow.visual);
         // The black body, cut to a rounded rectangle that grows.
-        let black = stage.picture(&draw::black())?;
+        let black = stage.picture(&draw::plain(notch_core::raster::Color::hex(0)))?;
         black.stretched((frame.open.w + 2.0 * room) / 8.0, (frame.open.h + 2.0 * room) / 8.0)?;
         let body = Group::new(composer)?;
         body.add(&black.visual);
@@ -83,7 +137,8 @@ impl Open {
         let page = stage.picture(&p.bitmap)?;
         content.add(&page.visual);
         stage.root.add(&content.visual);
-        let mut open = Open { composer: composer.clone(), stage, frame, shadow, _dark: dark, body, clip, _black: black, flares, before, _before: vec![was], content, page, icons: Vec::new(), spots: Vec::new(), mark: None, moving, elements: p.elements };
+        let shape = Shape::Notch { shadow, clip, flares, before };
+        let mut open = Open { composer: composer.clone(), stage, frame, shape, _kept: vec![dark, black, was], content, page, icons: Vec::new(), spots: Vec::new(), mark: None, moving, elements: p.elements, body: Body::Black };
         open.icons(p.icons, moving)?;
         Ok(open)
     }
@@ -106,7 +161,8 @@ impl Open {
     }
 
     /// New numbers while it's open.
-    pub fn update(&mut self, p: Panel, moving: bool) -> Result<()> {
+    pub fn update(&mut self, draw: Draw, moving: bool) -> Result<()> {
+        let p = draw(self.body);
         self.page.draw(&p.bitmap)?;
         self.elements = p.elements;
         let old = self.icons(p.icons, moving)?;
@@ -140,20 +196,39 @@ impl Open {
     /// Grows out of the closed notch, or shrinks back into it. Returns how long that takes (ms).
     pub fn play(&self, opening: bool, spring: Spring, to: Area) -> Result<u32> {
         let f = &self.frame;
+        let ms = if f.gently { (spring.time() * 1000.0) as u32 + 40 } else { 40 };
+        let (shadow, clip, flares, before) = match &self.shape {
+            Shape::Notch { shadow, clip, flares, before } => (shadow, clip, flares, before),
+            Shape::Glass { all, glass, down } => {
+                // k is 0 for gone and 1 for there.
+                let at = move |k: f32| if opening { k } else { 1.0 - k };
+                let shaped = |g: &dyn Fn(f32) -> f32| if f.gently { spring.shaped(|k| g(at(k))) } else { Moves::still(g(at(1.0))) };
+                let (down, size, light) = (shaped(&|k| down * (1.0 - k)), shaped(&|k| 0.94 + 0.06 * k), shaped(&|k| part(k, 0.0, 0.6)));
+                let room = (SHADOW * f.scale).round();
+                all.slide(&Moves::still(0.0), &down)?;
+                all.scale(&size, &size, room + f.open.w / 2.0, room + f.open.h / 2.0)?;
+                all.fade(&light)?;
+                if let Some(g) = glass {
+                    g.play(room, &down, &size, &light)?;
+                }
+                self.composer.show();
+                return Ok(ms);
+            }
+        };
         let s = f.scale;
         let room = (SHADOW * s).round();
         let side = f.edge.side();
         let shut = if opening { f.closed } else { to };
         // From here on, k is 0 for closed and 1 for open.
         let at = move |k: f32| if opening { k } else { 1.0 - k };
-        let shaped = |g: &dyn Fn(f32) -> f32| if f.gently { spring.shaped(|k| g(at(k))) } else { still(g(at(1.0))) };
+        let shaped = |g: &dyn Fn(f32) -> f32| if f.gently { spring.shaped(|k| g(at(k))) } else { Moves::still(g(at(1.0))) };
         let rel = |a: &Area| (a.x - f.open.x + room, a.y - f.open.y + room, a.x - f.open.x + room + a.w, a.y - f.open.y + room + a.h);
         let (a, b) = (rel(&shut), rel(&f.open));
         let mix = |x: f32, y: f32| move |k: f32| x + (y - x) * k;
         let flare = 6.0 * s;
         let (fx, fy) = if side { (0.0, flare) } else { (flare, 0.0) };
         let (l, t, r, m) = (mix(a.0 + fx, b.0 + fx), mix(a.1 + fy, b.1 + fy), mix(a.2 - fx, b.2 - fx), mix(a.3 - fy, b.3 - fy));
-        self.clip.moves([&shaped(&l), &shaped(&t), &shaped(&r), &shaped(&m)])?;
+        clip.moves([&shaped(&l), &shaped(&t), &shaped(&r), &shaped(&m)])?;
         // The corners away from the edge.
         let corners = match f.edge {
             Edge::Top => [false, false, true, true],
@@ -162,7 +237,7 @@ impl Open {
             Edge::Right => [true, false, false, true],
         };
         let thick = |k: f32| if side { mix(shut.w, f.open.w)(k) } else { mix(shut.h, f.open.h)(k) };
-        self.clip.round(&shaped(&|k| (12.0 + 12.0 * (k * 2.0).clamp(0.0, 1.0)).min(thick(k) / s * 0.6) * s), corners)?;
+        clip.round(&shaped(&|k| (12.0 + 12.0 * (k * 2.0).clamp(0.0, 1.0)).min(thick(k) / s * 0.6) * s), corners)?;
         // The flares stand at both ends, on the edge.
         let (x0, y0, x1, y1): (Moves, Moves, Moves, Moves) = match f.edge {
             Edge::Top => (shaped(&mix(a.0, b.0)), shaped(&|_| b.1), shaped(&mix(a.2 - flare, b.2 - flare)), shaped(&|_| b.1)),
@@ -170,10 +245,10 @@ impl Open {
             Edge::Left => (shaped(&|_| b.0), shaped(&mix(a.1, b.1)), shaped(&|_| b.0), shaped(&mix(a.3 - flare, b.3 - flare))),
             Edge::Right => (shaped(&|_| b.2 - flare), shaped(&mix(a.1, b.1)), shaped(&|_| b.2 - flare), shaped(&mix(a.3 - flare, b.3 - flare))),
         };
-        self.flares[0].slide(&x0, &y0)?;
-        self.flares[1].slide(&x1, &y1)?;
-        self.shadow.fade(&shaped(&|k| part(k, 0.3, 1.0)))?;
-        self.before.fade(&shaped(&|k| (1.0 - k * 5.0).clamp(0.0, 1.0)))?;
+        flares[0].slide(&x0, &y0)?;
+        flares[1].slide(&x1, &y1)?;
+        shadow.fade(&shaped(&|k| part(k, 0.3, 1.0)))?;
+        before.fade(&shaped(&|k| (1.0 - k * 5.0).clamp(0.0, 1.0)))?;
         self.content.fade(&shaped(&|k| part(k, 0.35, 0.8)))?;
         let (w, h) = (f.open.w, f.open.h);
         let (cx, cy) = match f.edge {
@@ -184,14 +259,16 @@ impl Open {
         };
         let grow = shaped(&|k| 0.9 + 0.1 * part(k, 0.35, 0.8));
         self.content.scale(&grow, &grow, cx, cy)?;
-        let _ = &self.body;
         self.composer.show();
-        Ok(if f.gently { (spring.time() * 1000.0) as u32 + 40 } else { 40 })
+        Ok(ms)
     }
 
     /// At rest: without the last trace of a scale, so letters are exactly as they were drawn.
     pub fn rest(&self) {
         self.content.unscaled();
+        if let Shape::Glass { all, .. } = &self.shape {
+            all.unscaled();
+        }
         self.composer.show();
     }
 
@@ -208,6 +285,3 @@ impl Open {
     }
 }
 
-fn still(v: f32) -> Moves {
-    Moves { pieces: Vec::new(), end: 0.0, to: v }
-}

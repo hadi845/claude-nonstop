@@ -36,6 +36,8 @@ fn stays_within_the_budget() {
         (snapshot("working", ""), Limit { what: "icon moving", cpu_ms: 30.0, wakeups: u64::MAX, private_mb: MEMORY }),
         (snapshot("working", r#","on":false"#), Limit { what: "switched off", cpu_ms: 5.0, wakeups: 5, private_mb: MEMORY }),
         (snapshot("idle", r#","size":"thin""#), Limit { what: "thin line", cpu_ms: 5.0, wakeups: 5, private_mb: MEMORY }),
+        (with_widget("idle", "", ""), Limit { what: "notch and widget", cpu_ms: 5.0, wakeups: 5, private_mb: MEMORY }),
+        (with_widget("working", "", r#","look":"all","numbers":true"#), Limit { what: "both, moving", cpu_ms: 30.0, wakeups: u64::MAX, private_mb: MEMORY }),
     ];
     let running: Vec<_> = cases
         .iter()
@@ -118,4 +120,41 @@ fn the_panel_gives_its_memory_back() {
     println!("\npanel: {before:.2} MB before, {most:.2} MB open, {after:.2} MB after closing it ten times   limits 40 and {MEMORY} MB");
     assert!(most <= 40.0 * slack && most > before, "{most:.1} MB while open");
     assert!(after <= MEMORY * slack, "{after:.1} MB after closing");
+}
+
+/// The glass panel above the widget takes parts of Windows the notch doesn't need. They have to
+/// go as well.
+#[cfg(windows)]
+#[test]
+fn the_glass_panel_gives_its_memory_back() {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, SendMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP};
+    if cfg!(debug_assertions) || std::env::var_os("CI").is_some() {
+        return;
+    }
+    let g = Gateway::start(&with_widget("working", r#","on":false"#, ""));
+    let n = Notch::start(Some(&g));
+    let w = window_of(n.id(), "claude-nonstop widget");
+    wait("the widget", || unsafe { IsWindowVisible(w) }.as_bool());
+    let click = || {
+        for m in [WM_LBUTTONDOWN, WM_LBUTTONUP] {
+            unsafe { SendMessageW(w, m, Some(WPARAM(0)), Some(LPARAM(20 << 16 | 30))) };
+        }
+    };
+    std::thread::sleep(Duration::from_secs(1));
+    let memory = || measure::look(n.id()).unwrap().private_mb;
+    let before = memory();
+    let mut most: f64 = 0.0;
+    for _ in 0..10 {
+        click();
+        std::thread::sleep(Duration::from_millis(900));
+        most = most.max(memory());
+        click();
+        std::thread::sleep(Duration::from_millis(700));
+    }
+    std::thread::sleep(Duration::from_secs(3));
+    let after = memory();
+    println!("\nglass panel: {before:.2} MB before, {most:.2} MB open, {after:.2} MB after closing it ten times   limits 40 and {MEMORY} MB");
+    assert!(most <= 40.0 && most > before, "{most:.1} MB while open");
+    assert!(after <= MEMORY, "{after:.1} MB after closing");
 }

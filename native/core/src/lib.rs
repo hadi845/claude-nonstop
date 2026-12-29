@@ -10,7 +10,6 @@ pub mod model;
 pub mod motion;
 pub mod panel;
 pub mod place;
-
-
 pub mod raster;
 pub mod text;
+pub mod widget;

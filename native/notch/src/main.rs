@@ -11,6 +11,11 @@ mod win;
 /// One line in claude-nonstop's own log. Never anything from a session, only what went wrong here.
 pub fn log(message: &str) {
     use std::io::Write;
+    // Showing made-up data has nothing to do with this person's own folder.
+    if std::env::args().any(|a| a == "--demo") {
+        eprintln!("{message}");
+        return;
+    }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(gateway::home().join("notch.log")) {
         let _ = writeln!(f, "{now} {message}");

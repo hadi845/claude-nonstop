@@ -104,11 +104,14 @@ pub fn tell(home: &std::path::Path, g: &Gateway) {
 
 impl Notch {
     pub fn start(g: Option<&Gateway>) -> Notch {
+        Notch::start_with(g, &[])
+    }
+    pub fn start_with(g: Option<&Gateway>, args: &[&str]) -> Notch {
         let home = home();
         if let Some(g) = g {
             tell(&home, g);
         }
-        let child = Command::new(NOTCH).env("CLAUDE_NONSTOP_HOME", &home).stdin(Stdio::null()).stdout(Stdio::null()).spawn().unwrap();
+        let child = Command::new(NOTCH).args(args).env("CLAUDE_NONSTOP_HOME", &home).stdin(Stdio::null()).stdout(Stdio::null()).spawn().unwrap();
         let n = Notch { child, home };
         if let Some(g) = g {
             wait("the notch to connect", || g.watchers() > 0);
@@ -163,14 +166,24 @@ pub fn snapshot(state: &str, notch: &str) -> String {
     )
 }
 
+/// The same, with the widget on.
+pub fn with_widget(state: &str, notch: &str, widget: &str) -> String {
+    snapshot(state, notch).replace(r#""widget":{"on":false}"#, &format!(r#""widget":{{"on":true,"look":"duo","numbers":false,"popUp":true,"click":"panel","side":"right","tray":false{widget}}}"#))
+}
+
 /// The notch's window that feels the pointer.
 #[cfg(windows)]
 pub fn touch_window(pid: u32) -> windows::Win32::Foundation::HWND {
+    window_of(pid, "claude-nonstop notch")
+}
+#[cfg(windows)]
+pub fn window_of(pid: u32, class: &str) -> windows::Win32::Foundation::HWND {
     use windows::core::BOOL;
     use windows::Win32::Foundation::{HWND, LPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW, GetWindowThreadProcessId};
-    struct Look {
+    struct Look<'a> {
         pid: u32,
+        class: &'a str,
         found: HWND,
     }
     unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
@@ -180,13 +193,13 @@ pub fn touch_window(pid: u32) -> windows::Win32::Foundation::HWND {
         unsafe {
             GetWindowThreadProcessId(h, Some(&mut pid));
             let n = GetClassNameW(h, &mut class);
-            if pid == look.pid && String::from_utf16_lossy(&class[..n as usize]) == "claude-nonstop notch" {
+            if pid == look.pid && String::from_utf16_lossy(&class[..n as usize]) == look.class {
                 look.found = h;
             }
         }
         BOOL(1)
     }
-    let mut look = Look { pid, found: HWND::default() };
+    let mut look = Look { pid, class, found: HWND::default() };
     let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut look as *mut _ as isize)) };
     look.found
 }

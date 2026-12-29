@@ -869,6 +869,9 @@ main { position: relative; z-index: 1; }
       <div class="group-head"><h2>Notch</h2></div>
       <ul class="group list flat" id="notch-prefs"></ul>
       <p class="group-foot">The notch is a small sign at the edge of your screen. It shows what Claude is doing and how much of the active line is left, and opens for the rest. Drag it to move it.</p>
+      <div class="group-head"><h2>Taskbar widget</h2></div>
+      <ul class="group list flat" id="widget-prefs"></ul>
+      <p class="group-foot">The widget stands on an empty part of the taskbar: beside the clock, or at the far left. When the taskbar is full of apps, a normal icon near the clock takes its place until there's room again. Windows may keep that icon behind the small arrow; drag it out to see it all the time.</p>
       <div class="group-head"><h2>Cooldowns</h2></div>
       <form class="group list flat" id="settings-form">
         <label class="row field-row" for="cooldown">
@@ -1407,7 +1410,7 @@ function renderModelChoices(select, choices, value) {
   select.value = value || '';
 }
 
-// The notch's settings: a switch, or a few choices side by side.
+// The notch's and the widget's settings: a switch, or a few choices side by side.
 const PARTS = {
   notch: [
     { name: 'on', title: 'Show the notch' },
@@ -1416,6 +1419,15 @@ const PARTS = {
     { name: 'edge', title: 'Edge', of: [['top', 'Top'], ['left', 'Left'], ['right', 'Right'], ['bottom', 'Bottom']] },
     { name: 'open', title: 'Opens on', of: [['hover', 'Hover'], ['click', 'Click']] },
     { name: 'numbers', title: 'Show numbers' },
+  ],
+  widget: [
+    { name: 'on', title: 'Show the widget' },
+    { name: 'side', title: 'Side of the taskbar', of: [['left', 'Left'], ['right', 'Right']] },
+    { name: 'look', title: 'Look', of: [['duo', 'Icon and ring'], ['all', 'All accounts'], ['one', 'One ring']] },
+    { name: 'numbers', title: 'Show numbers' },
+    { name: 'popUp', title: 'Open when Claude needs you', sub: 'With the notch on, the notch tells you instead' },
+    { name: 'click', title: 'Click opens', of: [['panel', 'Panel'], ['app', 'App']] },
+    { name: 'tray', title: 'Plain icon instead', sub: 'Always the normal icon near the clock. It has one look and one place' },
   ],
 };
 
@@ -1457,6 +1469,7 @@ async function setPref(part, change) {
 
 function renderSettings() {
   renderPart('notch');
+  renderPart('widget');
   for (const [id, value] of [['cooldown', S.settings.cooldownMinutes], ['recheck', S.settings.accountRecheckMinutes]]) {
     const input = document.getElementById(id);
     if (document.activeElement !== input) input.value = value;

@@ -2,8 +2,10 @@
 //! gateway's stream.
 
 mod access;
+mod bar;
 mod compose;
 mod face;
+mod glass;
 mod open;
 mod sessions;
 mod system;
@@ -15,10 +17,11 @@ use compose::{Composer, PICTURES};
 use face::{Face, Look};
 use notch_core::draw;
 use notch_core::json::{quote, Json};
-use notch_core::model::{example, Clock, Edge, NotchSettings, Snapshot, State};
+use notch_core::model::{example, Clock, Edge, Look as WidgetLook, NotchSettings, Snapshot, State, WidgetSettings};
 use notch_core::motion;
-use notch_core::panel::{self, Action};
+use notch_core::panel::{self, Action, Body};
 use notch_core::place::{self, Area, Shown, Situation};
+use notch_core::widget::{self, View};
 use open::{Frame, Open};
 use std::collections::HashMap;
 use std::cell::RefCell;
@@ -51,6 +54,8 @@ const LEAVE: usize = 8;
 const SHUT: usize = 9;
 const CLOCK: usize = 10;
 const SEEN: usize = 11;
+const BAR: usize = 12;
+const ALONE: usize = 13;
 
 /// The shortcut that opens the panel: Windows + Alt + C.
 const SHORTCUT: i32 = 1;
@@ -81,6 +86,16 @@ enum Event {
     Locked(bool),
     Display(bool),
     Saver(bool),
+    /// Something on the taskbar moved, and what's on it now.
+    BarMoved,
+    BarTaken(Option<bar::Taken>),
+    /// Explorer has started again.
+    BarAnew,
+    /// The pointer is on the widget, or has left it.
+    BarPoint(bool),
+    BarClick,
+    BarMenu(i32, i32),
+    TrayClick(bar::Click),
     Quit,
 }
 
@@ -90,6 +105,10 @@ thread_local! {
     /// A look is on its way: Some(true) when a window only moved.
     static LOOKING: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static DISPATCHING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// What Windows sends everybody when Explorer has started again.
+    static ANEW: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// The button went down on the widget.
+    static BAR_PRESSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 fn note(e: Event) {
     EVENTS.with_borrow_mut(|v| v.push(e));
@@ -140,6 +159,14 @@ extern "system" fn touch_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
         NEWS => note(Event::News(Some(*unsafe { Box::from_raw(l.0 as *mut String) }))),
         GONE => note(Event::News(None)),
         UNDER => note(Event::Under(LOOKING.take() == Some(true))),
+        bar::MOVED => note(Event::BarMoved),
+        bar::TAKEN => note(Event::BarTaken(bar::taken(l))),
+        bar::TRAY => {
+            if let Some(c) = bar::click(w, l) {
+                note(Event::TrayClick(c));
+            }
+        }
+        _ if m == ANEW.get() && m != 0 => note(Event::BarAnew),
         WM_DPICHANGED | WM_DISPLAYCHANGE => note(Event::Screen),
         WM_SETTINGCHANGE => note(Event::Wishes),
         // WTS_SESSION_LOCK and _UNLOCK
@@ -170,6 +197,35 @@ extern "system" fn touch_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
         _ => return unsafe { DefWindowProcW(h, m, w, l) },
     }
     LRESULT(if m == WM_POWERBROADCAST { 1 } else { 0 })
+}
+
+/// The widget's window over the taskbar: it only feels the pointer.
+extern "system" fn bar_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match m {
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEMOVE => {
+            let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
+            let _ = unsafe { TrackMouseEvent(&mut t) };
+            note(Event::BarPoint(true));
+        }
+        0x02A3 => {
+            BAR_PRESSED.set(false);
+            note(Event::BarPoint(false));
+        }
+        WM_LBUTTONDOWN => BAR_PRESSED.set(true),
+        WM_LBUTTONUP => {
+            if BAR_PRESSED.replace(false) {
+                note(Event::BarClick);
+            }
+        }
+        WM_RBUTTONUP => {
+            let mut p = POINT { x: l.0 as i16 as i32, y: (l.0 >> 16) as i16 as i32 };
+            let _ = unsafe { ClientToScreen(h, &mut p) };
+            note(Event::BarMenu(p.x, p.y));
+        }
+        _ => return unsafe { DefWindowProcW(h, m, w, l) },
+    }
+    LRESULT(0)
 }
 
 struct App {
@@ -209,6 +265,17 @@ struct App {
     windows: HashMap<String, HWND>,
     /// The session whose permission prompt is in front of the person.
     looking_at: Option<String>,
+    bar: bar::Bar,
+    widget: WidgetSettings,
+    /// The open panel stands above the taskbar, not at the notch.
+    above: bool,
+    /// It opened by itself, and nobody has touched it yet.
+    alone: bool,
+    /// Which window was in front when it was clicked open.
+    front_then: HWND,
+    /// The taskbar is light. And whether Windows shows things through each other.
+    light: bool,
+    clear: bool,
     /// The pointer is let through to the window beneath until it has left.
     through: bool,
     demo_step: usize,
@@ -217,8 +284,9 @@ struct App {
 const DEMO: [(State, u32); 8] = [(State::Thinking, 5), (State::Working, 5), (State::Needs, 9), (State::Working, 4), (State::Idle, 5), (State::Thinking, 3), (State::Limit, 9), (State::Offline, 5)];
 
 impl App {
-    fn new(inst: HINSTANCE, touch: HWND, options: Options) -> Result<App> {
+    fn new(inst: HINSTANCE, touch: HWND, over_bar: HWND, options: Options) -> Result<App> {
         let composer = Composer::new(inst)?;
+        let composer_too = composer.clone();
         let mut app = App {
             face: Face::new(&composer)?,
             composer,
@@ -256,6 +324,13 @@ impl App {
             under_pointer: None,
             windows: HashMap::new(),
             looking_at: None,
+            bar: bar::Bar::new(&composer_too, over_bar, options.bar.clone().unwrap_or_else(|| "Shell_TrayWnd".into())),
+            widget: WidgetSettings::default(),
+            above: false,
+            alone: false,
+            front_then: HWND::default(),
+            light: system::light_taskbar(),
+            clear: system::shows_through(),
             through: false,
             demo_step: 0,
             options,
@@ -283,6 +358,8 @@ impl App {
         s.notch.thin = self.options.thin;
         s.notch.numbers = self.options.numbers;
         s.notch.over = self.options.over.unwrap_or_default();
+        s.notch.on = !self.options.no_notch;
+        s.widget = WidgetSettings { on: self.options.widget.is_some() || self.options.tray, look: self.options.widget.unwrap_or_default(), numbers: self.options.numbers, left: self.options.left, tray: self.options.tray, ..Default::default() };
         self.connected = true;
         self.take(s);
         if fixed.is_none() {
@@ -294,9 +371,11 @@ impl App {
     fn take(&mut self, s: Snapshot) {
         let loud = s.state != self.snapshot.state && s.state.loud();
         let calm = s.state != self.snapshot.state && !s.state.loud();
+        let needs = s.state == State::Needs && s.state != self.snapshot.state;
         if !self.sit.dragging {
             self.set = s.notch.clone();
         }
+        self.widget = s.widget.clone();
         self.snapshot = s;
         if loud {
             // Seen for a while, even over an app.
@@ -310,6 +389,20 @@ impl App {
         self.redraw_panel();
         self.look();
         self.watch_permission();
+        if needs && self.widget.on && self.widget.pop_up && !self.notch_speaks() {
+            self.open_from(false, true);
+            if self.sit.open {
+                self.alone = true;
+                self.timer(ALONE, 10_000);
+            }
+        } else if calm && self.alone {
+            self.close();
+        }
+    }
+
+    /// With both on, only the notch announces something.
+    fn notch_speaks(&self) -> bool {
+        self.set.on && self.set.hidden_until.is_none_or(|t| t <= self.clock.now())
     }
 
     /// Claude Code doesn't say when a permission prompt is answered. If its terminal has been in
@@ -356,19 +449,25 @@ impl App {
 
     /// Looks at what's under the notch, then shows what fits.
     fn look(&mut self) {
-        if !self.set.on || self.locked || self.display_off {
+        if !(self.set.on || self.widget.on) || self.locked || self.display_off {
             self.under.rest();
             return self.update(true);
         }
         self.under.follow_front();
         self.sit.full_screen = under::full_screen(self.screen.all);
-        self.sit.covered = under::covered(self.icons_place());
+        self.sit.covered = self.set.on && under::covered(self.icons_place());
         self.update(true);
     }
 
     fn update(&mut self, gently: bool) {
         self.sit.away = self.locked || self.display_off;
-        let shown = place::shown(&self.sit, &self.set, self.clock.now());
+        if self.sit.open && (self.sit.away || self.sit.full_screen) {
+            self.sit.open = false;
+            self.lower(false);
+        }
+        // A panel above the taskbar is nothing to the notch.
+        let sit = Situation { open: self.sit.open && !self.above, ..self.sit };
+        let shown = place::shown(&sit, &self.set, self.clock.now());
         let state = if self.connected { self.snapshot.state } else { State::Offline };
         let left = self.snapshot.left();
         let look = Look {
@@ -402,9 +501,13 @@ impl App {
                 self.timer(SHUT, if gently { ms } else { 10 });
             }
         } else if shown != Shown::Open {
-            let _ = self.face.show(look, gently && self.panel.is_none());
+            let _ = self.face.show(look, gently && (self.above || self.panel.is_none()));
         }
         self.shown = shown;
+        self.show_bar();
+        if self.above && self.sit.open && self.panel.is_none() {
+            self.rise(gently);
+        }
         self.touchable();
         if changed {
             // When the movement is over, what isn't shown any more is let go.
@@ -416,14 +519,16 @@ impl App {
     fn touchable(&self) {
         // Over an administrator's window a press can't be passed on, so it must never land here.
         let blocked = place::lets_clicks_through(&self.sit, &self.set, self.shown) && under::front_is_elevated();
+        let above = self.above && self.sit.open;
         unsafe {
-            if self.shown == Shown::Nothing || self.through || blocked {
+            if !above && (self.shown == Shown::Nothing || self.through || blocked) {
                 let _ = ShowWindow(self.touch, SW_HIDE);
                 return;
             }
             // The open panel has a margin: leaving it by a hair doesn't close it.
-            let m = if self.shown == Shown::Open { (6.0 * self.scale()).round() } else { 0.0 };
-            let p = Area::new(self.place.x - m, self.place.y - m, self.place.w + 2.0 * m, self.place.h + 2.0 * m);
+            let m = if above || self.shown == Shown::Open { (6.0 * self.scale()).round() } else { 0.0 };
+            let at = if above { self.panel.as_ref().map_or_else(|| self.above_place(), |p| p.area()) } else { self.place };
+            let p = Area::new(at.x - m, at.y - m, at.w + 2.0 * m, at.h + 2.0 * m);
             let _ = SetWindowPos(self.touch, Some(HWND_TOPMOST), p.x as i32, p.y as i32, p.w as i32, p.h as i32, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
         }
     }
@@ -437,7 +542,7 @@ impl App {
         }
         let far = |from: (i32, i32), by: f32| ((x - from.0) as f32).hypot((y - from.1) as f32) >= by * self.scale();
         if let Some(from) = self.press {
-            if !self.sit.dragging && far(from, 6.0) {
+            if !self.sit.dragging && !self.sit.open && far(from, 6.0) {
                 self.sit.dragging = true;
                 self.no_timer(REST);
             }
@@ -448,6 +553,8 @@ impl App {
         }
         if self.sit.open {
             self.no_timer(LEAVE);
+            self.no_timer(ALONE);
+            self.alone = false;
             self.point_at(x, y);
             return;
         }
@@ -553,13 +660,92 @@ impl App {
         place::spot(self.screen.free, self.set.edge, self.set.at, place::closed_px(&self.set, false, k), ((panel::W * k).round(), (panel::H * k).round()))
     }
 
+    /// Above the taskbar, over the widget as far as the screen allows.
+    fn above_place(&self) -> Area {
+        let k = self.scale();
+        let (w, h) = ((panel::W * k).round(), (panel::H * k).round());
+        let (all, free) = (self.screen.all, self.screen.free);
+        let corner = Area::new(all.x + all.w, free.y + free.h, 0.0, 0.0);
+        let a = self.bar.anchor().unwrap_or(corner);
+        let x = (a.x + a.w / 2.0 - w / 2.0).min(free.x + free.w - 16.0 * k - w).max(free.x + 16.0 * k);
+        // Windows 10 can have its taskbar at the top.
+        let y = if a.y + a.h / 2.0 > all.y + all.h / 2.0 { (a.y - 4.0 * k).min(free.y + free.h) - 10.0 * k - h } else { (a.y + a.h + 4.0 * k).max(free.y) + 10.0 * k };
+        Area::new(x.round(), y.round(), w, h)
+    }
+
+    fn rise(&mut self, gently: bool) {
+        self.no_timer(SHUT);
+        let open = self.above_place();
+        let from_below = open.y > self.screen.all.y + self.screen.all.h / 4.0;
+        let frame = Frame { edge: Edge::Bottom, scale: self.scale(), closed: Area::default(), open, gently, glass: Some(self.clear && !self.saver) };
+        match Open::above(&self.composer, frame, &|b| self.page(b), if from_below { 26.0 } else { -26.0 }, !(self.still || self.saver)) {
+            Ok(p) => {
+                let ms = p.play(true, motion::OPEN, Area::default()).unwrap_or(0);
+                self.panel = Some(p);
+                self.timer(SETTLED, ms.max(50));
+                self.tell_screen_readers();
+                self.next_minute();
+            }
+            Err(e) => {
+                crate::log(&format!("couldn't open the panel above the taskbar: {e}"));
+                self.sit.open = false;
+            }
+        }
+    }
+    /// The way back of `rise`.
+    fn lower(&mut self, gently: bool) {
+        if !self.above {
+            return;
+        }
+        if let Some(p) = &self.panel {
+            let ms = p.play(false, motion::CLOSE, Area::default()).unwrap_or(0);
+            self.timer(SHUT, if gently && !self.still { ms } else { 10 });
+        }
+    }
+
+    fn show_bar(&mut self) {
+        let wish = self.widget.on.then(|| bar::Wish {
+            view: View::of(&self.snapshot, self.connected, &self.widget, self.light || self.options.light, &self.clock),
+            scale: self.scale(),
+            screen: self.screen.all,
+            left: self.widget.left,
+            tray: self.widget.tray,
+            moving: !(self.still || self.saver),
+            away: self.sit.away || self.sit.full_screen,
+            words: widget::words(&self.snapshot, self.connected, &self.clock),
+        });
+        if let Err(e) = self.bar.show(wish.as_ref(), self.touch) {
+            crate::log(&format!("couldn't show the widget: {e}"));
+        }
+    }
+
+    fn bar_clicked(&mut self, keyboard: bool) {
+        if self.widget.click_opens_app {
+            self.open_app();
+        } else if self.sit.open {
+            self.close();
+        } else {
+            self.open_from(keyboard, true);
+        }
+    }
+
     fn open(&mut self, by_keyboard: bool) {
+        self.open_from(by_keyboard, false);
+    }
+
+    fn open_from(&mut self, by_keyboard: bool, above: bool) {
         self.rest = None;
         self.no_timer(REST);
         if self.sit.open || self.sit.full_screen || self.sit.away {
             return;
         }
         self.windows = self.snapshot.sessions.iter().filter_map(|s| Some((s.id.clone(), sessions::find(s.pid?)?))).collect();
+        // One that's still closing makes room.
+        self.no_timer(SHUT);
+        self.panel = None;
+        self.above = above;
+        self.alone = false;
+        self.front_then = unsafe { GetForegroundWindow() };
         self.sit.open = true;
         self.keyboard = by_keyboard.then_some(None);
         self.under_pointer = None;
@@ -579,8 +765,11 @@ impl App {
             return;
         }
         self.sit.open = false;
+        self.alone = false;
         self.no_timer(LEAVE);
         self.no_timer(CLOCK);
+        self.no_timer(ALONE);
+        self.lower(true);
         if self.keyboard.take().is_some() {
             let front = unsafe { GetForegroundWindow() };
             if front == self.touch && !self.before.is_invalid() {
@@ -590,15 +779,15 @@ impl App {
         self.look();
     }
 
-    fn page(&self) -> panel::Panel {
+    fn page(&self, body: Body) -> panel::Panel {
         let demo = self.options.demo.is_some();
-        panel::panel(&self.snapshot, self.connected, &|s| demo || self.windows.contains_key(&s.id), &self.clock, self.scale())
+        panel::panel(&self.snapshot, self.connected, &|s| demo || self.windows.contains_key(&s.id), &self.clock, self.scale(), body)
     }
 
     fn open_panel(&mut self, closed: notch_core::raster::Bitmap, gently: bool) {
         self.no_timer(SHUT);
-        let frame = Frame { edge: self.set.edge, scale: self.scale(), closed: if self.shown == Shown::Thin { self.thin_place() } else { self.icons_place() }, open: self.panel_place(), gently };
-        match Open::new(&self.composer, frame, self.page(), &closed, !(self.still || self.saver)) {
+        let frame = Frame { edge: self.set.edge, scale: self.scale(), closed: if self.shown == Shown::Thin { self.thin_place() } else { self.icons_place() }, open: self.panel_place(), gently, glass: None };
+        match Open::new(&self.composer, frame, &|b| self.page(b), &closed, !(self.still || self.saver)) {
             Ok(p) => {
                 let ms = p.play(true, motion::OPEN, Area::default()).unwrap_or(0);
                 self.panel = Some(p);
@@ -622,10 +811,10 @@ impl App {
         if self.panel.is_none() || !self.sit.open {
             return;
         }
-        let page = self.page();
         let moving = !(self.still || self.saver);
-        if let Some(p) = &mut self.panel {
-            let _ = p.update(page, moving);
+        if let Some(mut p) = self.panel.take() {
+            let _ = p.update(&|b| self.page(b), moving);
+            self.panel = Some(p);
         }
         self.tell_screen_readers();
     }
@@ -752,8 +941,35 @@ impl App {
             ("", false, String::new()),
             ("Hide for an hour", false, format!("\"hiddenUntil\":{}", self.clock.now() + 3_600_000)),
         ];
+        if let Some(body) = self.pick(x, y, &items) {
+            self.save(&format!("{{\"notch\":{{{body}}}}}"));
+        }
+    }
+
+    fn bar_menu(&mut self, x: i32, y: i32) {
+        let w = &self.widget;
+        let items: [(&str, bool, String); 9] = [
+            ("Icon and ring", w.look == WidgetLook::Duo, r#""look":"duo""#.into()),
+            ("All accounts", w.look == WidgetLook::All, r#""look":"all""#.into()),
+            ("One ring", w.look == WidgetLook::One, r#""look":"one""#.into()),
+            ("Show numbers", w.numbers, format!("\"numbers\":{}", !w.numbers)),
+            ("", false, String::new()),
+            ("Left side", w.left, r#""side":"left""#.into()),
+            ("Right side", !w.left, r#""side":"right""#.into()),
+            ("", false, String::new()),
+            ("Turn the widget off", false, r#""on":false"#.into()),
+        ];
+        // The tray icon has one look and one place.
+        let items = if self.bar.place.is_some() { &items[..] } else { &items[8..] };
+        if let Some(body) = self.pick(x, y, items) {
+            self.save(&format!("{{\"widget\":{{{body}}}}}"));
+        }
+    }
+
+    /// Windows' own menu, "Open app" first. Returns what was picked.
+    fn pick(&mut self, x: i32, y: i32, items: &[(&str, bool, String)]) -> Option<String> {
         let picked = unsafe {
-            let Ok(menu) = CreatePopupMenu() else { return };
+            let menu = CreatePopupMenu().ok()?;
             for (i, (text, on, _)) in items.iter().enumerate() {
                 let t = system::wide(text);
                 let kind = if text.is_empty() { MF_SEPARATOR } else if *on { MF_STRING | MF_CHECKED } else { MF_STRING };
@@ -773,13 +989,12 @@ impl App {
             picked
         };
         match picked {
-            0 => {}
-            100 => self.open_app(),
-            n => {
-                if let Some((_, _, body)) = items.get(n as usize - 1) {
-                    self.save(&format!("{{\"notch\":{{{body}}}}}"));
-                }
+            0 => None,
+            100 => {
+                self.open_app();
+                None
             }
+            n => items.get(n as usize - 1).map(|i| i.2.clone()),
         }
     }
 
@@ -810,6 +1025,47 @@ impl App {
                         self.watch_permission();
                     }
                 }
+                // Somebody turned to something else.
+                if self.above && self.sit.open && !self.alone && self.keyboard.is_none() && unsafe { GetForegroundWindow() } != self.front_then {
+                    self.close();
+                }
+            }
+            Event::BarMoved => {
+                if self.bar.moved() {
+                    // One that slides away takes the widget with it at once. Where everything
+                    // is, is asked when it has come to rest.
+                    self.show_bar();
+                    self.timer(BAR, 300);
+                }
+            }
+            Event::Timer(BAR) => self.bar.ask(self.touch),
+            Event::BarTaken(taken) => {
+                self.bar.answer(taken);
+                self.show_bar();
+            }
+            Event::BarAnew => {
+                self.bar.started_anew();
+                self.show_bar();
+            }
+            Event::BarPoint(on) => {
+                self.bar.pointed(on);
+                if self.above && self.sit.open && self.keyboard.is_none() && !self.alone {
+                    if on {
+                        self.no_timer(LEAVE);
+                    } else {
+                        // Time enough to get to the panel.
+                        self.timer(LEAVE, 900);
+                    }
+                }
+            }
+            Event::BarClick => self.bar_clicked(false),
+            Event::BarMenu(x, y) => self.bar_menu(x, y),
+            Event::TrayClick(bar::Click::Open { keyboard }) => self.bar_clicked(keyboard),
+            Event::TrayClick(bar::Click::Menu(p)) => self.bar_menu(p.x, p.y),
+            Event::Timer(ALONE) => {
+                if self.alone {
+                    self.close();
+                }
             }
             Event::Move(x, y) => self.moved(x, y),
             Event::Left => {
@@ -839,7 +1095,8 @@ impl App {
                 if self.sit.open {
                     self.close();
                 } else {
-                    self.open(true);
+                    // Where it's looked for: at the notch, or above the widget when there's only that.
+                    self.open_from(true, self.widget.on && !self.notch_speaks());
                 }
             }
             Event::Unfocused => {
@@ -875,7 +1132,9 @@ impl App {
             Event::Timer(SETTLED) => {
                 if self.sit.open {
                     // The panel covers the closed notch now, whose light and movement can rest.
-                    self.face.hide();
+                    if !self.above {
+                        self.face.hide();
+                    }
                     if let Some(p) = &self.panel {
                         p.rest();
                     }
@@ -921,10 +1180,10 @@ impl App {
                 self.look();
             }
             Event::Wishes => {
-                let (screen, still) = (system::screen(), system::wants_still());
-                if screen != self.screen || still != self.still {
-                    self.screen = screen;
-                    self.still = still;
+                let (screen, still, light) = (system::screen(), system::wants_still(), system::light_taskbar());
+                self.clear = system::shows_through();
+                if screen != self.screen || still != self.still || light != self.light {
+                    (self.screen, self.still, self.light) = (screen, still, light);
                     self.look();
                 }
             }
@@ -997,12 +1256,15 @@ unsafe fn start(options: Options) -> Result<()> {
         notch_core::text::use_system_fonts(system::find_font);
         let touch = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, TOUCH, title, WS_POPUP, 0, 0, 1, 1, None, None, Some(inst), None)?;
         HAND.set(touch);
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(bar_proc), hInstance: inst, lpszClassName: bar::TOUCH, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() });
+        let over_bar = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, bar::TOUCH, None, WS_POPUP, 0, 0, 1, 1, None, None, Some(inst), None)?;
+        ANEW.set(RegisterWindowMessageW(w!("TaskbarCreated")));
         let _ = WTSRegisterSessionNotification(touch, NOTIFY_FOR_THIS_SESSION);
         for what in [&GUID_CONSOLE_DISPLAY_STATE, &GUID_POWER_SAVING_STATUS] {
             let _ = RegisterPowerSettingNotification(HANDLE(touch.0), what, DEVICE_NOTIFY_WINDOW_HANDLE);
         }
         let live = options.demo.is_none();
-        let mut app = App::new(inst, touch, options)?;
+        let mut app = App::new(inst, touch, over_bar, options)?;
         if live {
             let to = touch.0 as usize;
             let _ = std::thread::Builder::new().stack_size(192 * 1024).spawn(move || {

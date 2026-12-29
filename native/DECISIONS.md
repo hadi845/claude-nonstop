@@ -53,3 +53,14 @@ Made without asking, as `native/BRIEF.md` says. Newest last.
 27. **Screen reader support starts with the first question.** Windows' accessibility parts take about 1 MB, so they're loaded when a screen reader asks and not before.
 28. **The notes under the ring are worked out, not guessed.** "Will last at this pace" compares what's used with how much of the window has passed. When it won't last, it says until when: "Lasts until about 4:10 PM". With less than a tenth of the window gone there is no pace yet, so nothing is said.
 29. **While the panel is open, one timer runs each minute** so that "Resets in 1 h 13 min" stays right. It's a one-shot timer, set again only while the panel is open. Closed, there is none.
+
+## Step 4
+
+30. **Where there's room is asked of the accessibility tree.** On Windows 11 the taskbar's own windows report wrong places: here the buttons ended at 1137 and its window said 1049. The accessibility tree has every button's real place. It's asked on a short-lived thread, and only after Explorer has reported a change, so it costs nothing in between. If it doesn't answer, the middle is worked out from the Start button.
+31. **"Left" is the first gap from the left that's wide enough.** With centred buttons that's the far left, or beside Windows' weather button. With left-aligned buttons it's right after them. "Right" is only beside the notification area: anywhere else it would jump about as apps open.
+32. **On a light taskbar the widget has a dark plate.** White rings and numbers can't be seen on it otherwise. The plate and its colour are the design's own (`TaskbarWidget.dc.html`, `ground`).
+33. **The blur behind the glass panel is Windows' own** (`DWMWA_USE_HOSTBACKDROPBRUSH`, Windows 11), made when the panel opens. The design also raises the colours' saturation to 150%, which this doesn't do: the glass is slightly calmer than drawn. Without transparency effects, in battery saver and on Windows 10 the panel is solid dark.
+34. **A panel that opened by itself closes after 10 seconds,** or as soon as Claude has its answer, unless the pointer is on it.
+35. **A panel opened with a click** closes when the pointer leaves it, with a second click on the widget, or when another window comes to the front. After the click there's 0.9 s to get from the widget to the panel.
+36. **With one ring, its number is what runs out first,** the session or the week, because that's what the ring shows.
+37. **The tests bring a taskbar of their own** (`--bar`). Changing the alignment, size or theme of the real one, or restarting Explorer, would have disturbed whoever is using this PC.

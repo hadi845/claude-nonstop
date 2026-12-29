@@ -16,6 +16,19 @@ pub struct Moves {
     pub to: f32,
 }
 
+impl Moves {
+    /// Where it is after so many seconds.
+    pub fn at(&self, t: f64) -> f32 {
+        let Some(p) = self.pieces.iter().rev().find(|p| p.at <= t).filter(|_| t < self.end) else { return self.to };
+        let dt = (t - p.at) as f32;
+        p.c[0] + p.c[1] * dt + p.c[2] * dt * dt + p.c[3] * dt * dt * dt
+    }
+    /// Already there.
+    pub fn still(to: f32) -> Moves {
+        Moves { pieces: Vec::new(), end: 0.0, to }
+    }
+}
+
 /// A spring from one value to another: `period` seconds, `damping` 1 for no overshoot.
 #[derive(Clone, Copy, Debug)]
 pub struct Spring {
@@ -134,9 +147,7 @@ mod tests {
     use super::*;
 
     fn play(m: &Moves, t: f64) -> f32 {
-        let p = m.pieces.iter().rev().find(|p| p.at <= t).unwrap();
-        let dt = (t - p.at) as f32;
-        p.c[0] + p.c[1] * dt + p.c[2] * dt * dt + p.c[3] * dt * dt * dt
+        m.at(t)
     }
 
     #[test]

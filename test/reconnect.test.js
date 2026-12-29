@@ -50,6 +50,7 @@ const goOnline = async () => {
 };
 const run = (env = {}) => runCli(['run'], { env: { CLAUDE_NONSTOP_SUPERVISE: '1', FAKE_CLAUDE_FAIL_FILE: failFile, FAKE_CLAUDE_OFFLINE_FILE: offlineFile, FAKE_CLAUDE_FAIL_TEXT: CUT, FAKE_CLAUDE_WAIT_MS: '2500', ...env } });
 const sessions = () => readFakeLog().filter((e) => e.kind === 'session');
+const happened = (kind) => until(() => readFakeLog().some((e) => e.kind === kind));
 const until = async (what) => {
   for (let i = 0; i < 400 && !what(); i++) await new Promise((r) => setTimeout(r, 25));
 };
@@ -89,7 +90,8 @@ test('offline: waits, marks nothing, moves nowhere, and carries on when the conn
   const going = run({ FAKE_CLAUDE_FAIL_OFFLINE: '1', FAKE_CLAUDE_FAIL_TEXT: text, FAKE_CLAUDE_WAIT_MS: '15000' });
   await until(() => sessions().length === 1);
   await goOffline();
-  await new Promise((r) => setTimeout(r, 1500));
+  await happened('failed');
+  await new Promise((r) => setTimeout(r, 1200));
   assert.equal(sessions().length, 1, 'still waiting');
   await goOnline();
   const r = await going;
@@ -105,7 +107,8 @@ test('offline while the account is said to be at its limit: a failed check is no
   const going = run({ FAKE_CLAUDE_FAIL_OFFLINE: '1', FAKE_CLAUDE_FAIL_TEXT: 'API Error: Request rejected (429)', FAKE_CLAUDE_FAIL_ERROR: 'rate_limit', FAKE_CLAUDE_WAIT_MS: '15000' });
   await until(() => sessions().length === 1);
   await goOffline();
-  await new Promise((r) => setTimeout(r, 1500));
+  await happened('failed');
+  await new Promise((r) => setTimeout(r, 1200));
   await goOnline();
   const r = await going;
   assert.equal(r.code, 0, r.stderr);
@@ -114,10 +117,11 @@ test('offline while the account is said to be at its limit: a failed check is no
 
 test('you typed something while it waited: it leaves you alone', async () => {
   await setup({ fails: 1 });
-  const going = run({ FAKE_CLAUDE_FAIL_OFFLINE: '1', FAKE_CLAUDE_FAIL_TYPES_MS: '900', FAKE_CLAUDE_WAIT_MS: '3500' });
+  const going = run({ FAKE_CLAUDE_FAIL_OFFLINE: '1', FAKE_CLAUDE_FAIL_TYPES_MS: '900', FAKE_CLAUDE_WAIT_MS: '6000' });
   await until(() => sessions().length === 1);
   await goOffline();
-  await new Promise((r) => setTimeout(r, 2500));
+  await happened('typed');
+  await new Promise((r) => setTimeout(r, 600));
   await goOnline();
   const r = await going;
   assert.equal(r.code, 0, r.stderr);

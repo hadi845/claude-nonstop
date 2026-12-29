@@ -19,7 +19,8 @@ All are 40 high, with no background of their own.
 ## Behaviour
 
 - Click opens the panel above the taskbar, or the app if that is chosen in Settings.
-- "Open when Claude needs you" opens the panel by itself when the state becomes needs. Never over full screen, and never taking focus.
+- Right-click: the three looks, Show numbers, left or right side, turn it off.
+- "Open when Claude needs you" opens the panel by itself when the state becomes needs. Never over full screen, and never taking focus. It closes after 10 seconds, or as soon as Claude has its answer.
 - Here the panel is glass, not black: `rgba(9,6,5,.76)`, 28 px blur, radius 24, a white border at 16%.
 - With both the notch and the widget on, needs and limit announce themselves in one place only: the notch.
 
@@ -27,8 +28,9 @@ All are 40 high, with no background of their own.
 
 Windows 11 has no supported way to put a program inside the taskbar. So this is a small window of ours that sits over an empty part of it.
 
-- Find the taskbar (`Shell_TrayWnd`) and its notification area. "Right" sits just left of that area. "Left" sits at the far left.
-- The taskbar's buttons can grow into that space. Follow `EVENT_OBJECT_LOCATIONCHANGE` for Explorer's taskbar thread only, and work out the free space again. If there is none, hide the widget and show a normal tray icon.
+- Find the taskbar (`Shell_TrayWnd`) and its notification area. "Right" sits just left of that area. "Left" sits in the first gap from the left: the far left with centred buttons, right after them otherwise. Where the buttons are comes from the accessibility tree, the taskbar's own windows don't say it right.
+- On a light taskbar it has a dark plate.
+- The taskbar's buttons can grow into that space. Follow what's moved, shown, hidden and reordered (`EVENT_OBJECT_*`) for Explorer's taskbar thread only, and work out the free space again. If there is none, hide the widget and show a normal tray icon.
 - Hide with the taskbar when it auto-hides, and in full screen. Come back after Explorer restarts (`TaskbarCreated`).
 - Never put our window inside Explorer's or load code into it.
 - Always offer the plain tray icon (`Shell_NotifyIcon`) as another choice. It is the only fully supported one.

@@ -67,6 +67,21 @@ pub fn wants_still() -> bool {
     !on.as_bool()
 }
 
+fn personal(name: &str) -> Option<u32> {
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    let (key, name) = (wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"), wide(name));
+    let (mut v, mut n) = (0u32, 4u32);
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()), RRF_RT_REG_DWORD, None, Some((&mut v as *mut u32).cast()), Some(&mut n)) }.is_ok().then_some(v)
+}
+/// Whether the taskbar is light.
+pub fn light_taskbar() -> bool {
+    personal("SystemUsesLightTheme") == Some(1)
+}
+/// Whether Windows lets things show through each other ("Transparency effects").
+pub fn shows_through() -> bool {
+    personal("EnableTransparency") != Some(0)
+}
+
 /// A font of Windows that likely has this letter.
 pub fn find_font(c: char) -> Option<(Vec<u8>, u32)> {
     let dir = std::path::PathBuf::from(std::env::var_os("SystemRoot")?).join("Fonts");

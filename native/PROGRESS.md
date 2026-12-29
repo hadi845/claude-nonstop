@@ -28,6 +28,8 @@ At `a64a8bf`, 8 tests failed on this PC, and the suite took 132 s. All fixed, an
 
 - **Step 3**: the open panel (`core/src/panel.rs`, `notch/src/win/open.rs`), with real data and working buttons, the right-click menu, Windows + Alt + C, Tab and Escape, screen reader support, and the notch's settings on the Settings page. Compared with the design on all four edges, and in these cases: no accounts, one account, eight lines, an API key active, signed out, long and non-Latin names, no sessions, four sessions, checking, one service down, no gateway.
 
+- **Step 4**: the taskbar widget (`core/src/widget.rs`, `notch/src/win/{bar,glass}.rs`): three looks, numbers, left or right side, the glass panel above it, opening by itself, the tray icon as a choice and where there's no room, its right-click menu and its settings. Checked with pictures: centred and left-aligned, 100, 150 and 200%, hiding itself, light theme, many apps, over a white window; and on this PC's real taskbar, left and right, with the real tray icon.
+
 ### Building the native parts here
 
     source /tmp/rust.sh      (or set these by hand)
@@ -43,12 +45,16 @@ At `a64a8bf`, 8 tests failed on this PC, and the suite took 132 s. All fixed, an
 | Icon moving | 0.29 ms | 0 | 1.2 MB | 30 ms, 10 MB |
 | Thin line | 0.17 ms | 0 | 1.3 MB | 5 ms, 5, 10 MB |
 | No gateway | 0.16 ms | 0 | 1.2 MB | 5 ms, 5, 10 MB |
+| Notch and widget | 0.24 ms | 0 | 2.2 MB | 5 ms, 5, 10 MB |
+| Both, moving | 0.21 ms | 0 | 2.1 MB | 30 ms, 10 MB |
+| Glass panel open | | | 3.2 MB | 40 MB |
+| Closed again ten times | | | 3.2 MB | 10 MB |
 | Panel open | | | 2.5 MB | 40 MB |
 | Ten times opened and closed, 15 s later | | | 1.8 MB | 10 MB |
 
 ## Next
 
-- Step 4: the taskbar widget.
+- Step 5: the page's new look.
 
 ## Untested
 
@@ -58,3 +64,5 @@ At `a64a8bf`, 8 tests failed on this PC, and the suite took 132 s. All fixed, an
 - The window manager's share at 8 steps a second is worked out from the measured line (about 4 ms/s), not measured by itself: other programs on this PC keep it busy.
 - An administrator's window under the thin line: the code is there, but starting one needs a prompt only a person can answer.
 - Two screens, and a real 150% screen.
+- The widget after a real restart of Explorer, a real light or left-aligned taskbar, and one that really hides itself: tested with a taskbar of our own that does the same.
+- Windows 10.

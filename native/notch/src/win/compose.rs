@@ -20,7 +20,7 @@ pub const PICTURES: PCWSTR = w!("claude-nonstop picture");
 #[derive(Clone)]
 pub struct Composer {
     dev: IDCompositionDesktopDevice,
-    inst: HINSTANCE,
+    pub inst: HINSTANCE,
 }
 
 impl Composer {
@@ -129,6 +129,12 @@ impl Group {
     pub fn fade(&self, m: &Moves) -> Result<()> {
         let o = self.visual.cast::<IDCompositionVisual3>()?;
         unsafe { o.SetOpacity(&self.composer.moves(m)?) }
+    }
+    pub fn slide(&self, x: &Moves, y: &Moves) -> Result<()> {
+        unsafe {
+            self.visual.SetOffsetX(&self.composer.moves(x)?)?;
+            self.visual.SetOffsetY(&self.composer.moves(y)?)
+        }
     }
     /// Grows or shrinks around a point.
     pub fn scale(&self, x: &Moves, y: &Moves, cx: f32, cy: f32) -> Result<()> {

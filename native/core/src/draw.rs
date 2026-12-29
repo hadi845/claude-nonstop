@@ -52,9 +52,13 @@ pub fn flare(edge: Edge, first: bool, scale: f32) -> Bitmap {
     c.finish()
 }
 
-/// Plain black, to be shown as large as needed.
-pub fn black() -> Bitmap {
-    Bitmap { w: 8, h: 8, px: vec![0xFF00_0000; 64] }
+/// One plain colour, to be shown as large as needed.
+pub fn plain(color: Color) -> Bitmap {
+    let mut c = Canvas::new(8.0, 8.0, 1.0, 0.0, 0.0);
+    let mut p = Path::new();
+    p.round_rect(0.0, 0.0, 8.0, 8.0, 0.0);
+    c.fill(&p, color);
+    c.finish()
 }
 
 // ------------------------------------------------------------------ rings

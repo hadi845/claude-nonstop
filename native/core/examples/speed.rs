@@ -19,7 +19,7 @@ fn main() {
         time("closed", &|| drop(draw::closed(State::Working, Edge::Top, (81.0, 84.0), None, scale)));
         time("its icon", &|| drop(draw::icon_layers(State::Working, 0.0, 0.0, 15.0, scale, true)));
         time("thin", &|| drop(draw::thin(State::Working, Edge::Top, 81.0, scale)));
-        time("panel", &|| drop(panel::panel(&s, true, &|_| true, &clock, scale)));
+        time("panel", &|| drop(panel::panel(&s, true, &|_| true, &clock, scale, panel::Body::Black)));
         time("its big icon", &|| drop(draw::icon_layers(State::Working, 0.0, 0.0, 30.0, scale, true)));
         time("its shadow", &|| drop(panel::shadow(Edge::Top, false, 0.5)));
     }

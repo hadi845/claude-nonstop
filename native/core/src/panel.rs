@@ -170,9 +170,37 @@ impl Page<'_> {
     }
 }
 
+/// What the panel is made of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Body {
+    /// The notch's: the platform brings the shape.
+    Black,
+    /// The widget's: the desktop shows through, and it has an edge of light.
+    Glass,
+    /// The same where Windows blurs nothing: dark, so that everything stays readable.
+    Solid,
+}
+
+/// The glass over the blurred desktop, and what takes its place where nothing can be blurred.
+const GLASS: Color = Color::hex(0x090605).alpha(0.76);
+const SOLID: Color = Color::hex(0x120D0B);
+/// The glass panel's corners.
+pub const ROUND: f32 = 24.0;
+
 /// What the panel shows. `connected` false: the gateway doesn't answer.
-pub fn panel(s: &Snapshot, connected: bool, can_show: &dyn Fn(&Session) -> bool, clock: &dyn Clock, scale: f32) -> Panel {
+pub fn panel(s: &Snapshot, connected: bool, can_show: &dyn Fn(&Session) -> bool, clock: &dyn Clock, scale: f32, body: Body) -> Panel {
     let mut p = Page { c: Canvas::new(W, H, scale, 0.0, 0.0), icons: Vec::new(), elements: Vec::new(), clock };
+    if body != Body::Black {
+        let tint = if body == Body::Glass { GLASS } else { SOLID };
+        // One pixel of light inside the edge.
+        let px = scale.round().max(1.0) / scale;
+        let mut inside = Path::new();
+        inside.round_rect(px, px, W - 2.0 * px, H - 2.0 * px, ROUND - px);
+        p.c.fill(&frame(ROUND), tint);
+        p.c.fill(&frame(ROUND), WHITE.alpha(0.16));
+        p.c.cut(&inside);
+        p.c.fill(&inside, tint);
+    }
     if !connected {
         message(&mut p, State::Offline, "Not running", "claude-nonstop isn't answering.", "Start it again, or restart your computer.", Some(("Start", Action::Start)));
     } else if s.lines.is_empty() || s.current().is_none() {
@@ -352,7 +380,7 @@ fn accounts_block(p: &mut Page, s: &Snapshot) {
         let (value, color) = match l.status {
             Status::SignIn => ("Sign in".to_string(), LINK),
             Status::Off => ("Off".to_string(), SOFT),
-            Status::Out => (l.back.map_or_else(|| out_word(l).to_string(), |t| when(p.clock, t)), if active { WHITE } else { SOFT }),
+            Status::Out => (l.back.map_or_else(|| out_word(l).to_string(), |t| brief(p.clock, t)), if active { WHITE } else { SOFT }),
             _ if l.key => ("Ready".to_string(), if active { WHITE } else { SOFT }),
             _ if l.session.is_none() && l.week.is_none() => ("Ready".to_string(), if active { WHITE } else { SOFT }),
             _ => (format!("{}%", level.round()), if active { WHITE } else { SOFT }),
@@ -369,6 +397,20 @@ fn accounts_block(p: &mut Page, s: &Snapshot) {
         // Signing in needs the app; a line that's out can still be picked for later.
         let action = if l.status == Status::SignIn { Action::OpenApp } else { Action::Use(l.id.clone()) };
         p.elements.push(Element { action: Some(action), role: Role::Button, name, on: active, x, y, w, h: 91.25, round: 12.0 });
+    }
+}
+
+/// When a line is back, for the little room under its ring: "3:50 PM" within a day, "Thu 3 PM"
+/// in the next days, "Jan 8" later.
+fn brief(clock: &dyn Clock, ms: i64) -> String {
+    if ms - clock.now() < 86_400_000 {
+        return time(clock.local(ms));
+    }
+    let t = when(clock, ms);
+    // "Thu 3:50 PM": the hour is near enough.
+    match (t.split_once(':'), t.rsplit_once(' ')) {
+        (Some((day_and_hour, _)), Some((_, half))) => format!("{day_and_hour} {half}"),
+        _ => t,
     }
 }
 
@@ -471,7 +513,7 @@ pub const SHADOW: f32 = 64.0;
 /// it can be drawn small and shown large.
 pub fn shadow(edge: model::Edge, glass: bool, scale: f32) -> Bitmap {
     let mut c = Canvas::new(W + 2.0 * SHADOW, H + 2.0 * SHADOW, scale, -SHADOW, -SHADOW);
-    let p = if glass { frame(24.0) } else { shape(edge) };
+    let p = if glass { frame(ROUND) } else { shape(edge) };
     // CSS: drop-shadow(0 12px 26px rgba(0,0,0,.45)), and for the glass box-shadow 0 24px 60px .5.
     let (down, blur, a) = if glass { (24.0, 30.0, 0.5) } else { (12.0, 26.0, 0.45) };
     c.blurred(blur, 1.0, |c| c.fill(&p.turned(Turn::at(0.0, down)), Color::hex(0).alpha(a)));
@@ -501,7 +543,7 @@ mod tests {
 
     #[test]
     fn says_the_same_as_the_design() {
-        let p = panel(&example(State::Thinking, NOW), true, ALL, &Still(NOW), 1.0);
+        let p = panel(&example(State::Thinking, NOW), true, ALL, &Still(NOW), 1.0, Body::Black);
         let n = names(&p);
         assert_eq!(n[0], "Main account, Thinking. 81% session resets 3:50 PM, 84% week resets Mon 10:37 AM. Resets in 1 h 13 min. Will last at this pace");
         assert!(n.contains(&"Show api-server".to_string()) && n.contains(&"api-server: Planning the fix".to_string()), "{n:?}");
@@ -518,7 +560,7 @@ mod tests {
     fn everything_stays_inside_the_panel_in_every_state() {
         for state in STATES {
             for scale in [1.0, 1.5] {
-                let p = panel(&example(state, NOW), true, ALL, &Still(NOW), scale);
+                let p = panel(&example(state, NOW), true, ALL, &Still(NOW), scale, Body::Black);
                 assert_eq!((p.bitmap.w, p.bitmap.h), ((W * scale) as usize, (H * scale) as usize));
                 for e in &p.elements {
                     assert!(e.x >= 10.0 && e.y >= 0.0 && e.x + e.w <= W - 6.0 && e.y + e.h <= H - 4.0, "{e:?}");
@@ -535,7 +577,7 @@ mod tests {
         s.lines[2].name = long.into();
         s.sessions[0].name = long.into();
         s.sessions[0].detail = Some("Something quite long that it asks about".into());
-        let p = panel(&s, true, ALL, &Still(NOW), 1.0);
+        let p = panel(&s, true, ALL, &Still(NOW), 1.0, Body::Black);
         // The gap between the name and the state's word has nothing in it.
         let word = text::width("Needs you", bold(640.0));
         let gap = (RIGHT - word - 6.0) as usize;
@@ -552,7 +594,7 @@ mod tests {
         }
         s.line = Some("l2".into());
         s.next = Some("l1".into());
-        let p = panel(&s, true, ALL, &Still(NOW), 1.0);
+        let p = panel(&s, true, ALL, &Still(NOW), 1.0, Body::Black);
         assert!(names(&p).contains(&"4 more in the app".to_string()));
         assert_eq!(shown_lines(&s).iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["l2", "l1", "account:main", "account:work", "account:studio"]);
     }
@@ -560,30 +602,44 @@ mod tests {
     #[test]
     fn nothing_there_yet_or_nobody_answering() {
         let empty = Snapshot { automatic: true, ..Snapshot::default() };
-        let p = panel(&empty, true, ALL, &Still(NOW), 1.0);
+        let p = panel(&empty, true, ALL, &Still(NOW), 1.0, Body::Black);
         assert!(names(&p)[0].starts_with("No accounts yet."));
         assert_eq!(p.elements.last().unwrap().action, Some(Action::OpenApp));
-        let p = panel(&empty, false, ALL, &Still(NOW), 1.0);
+        let p = panel(&empty, false, ALL, &Still(NOW), 1.0, Body::Black);
         assert!(names(&p)[0].contains("isn't answering"));
         assert_eq!(p.elements.last().unwrap().action, Some(Action::Start));
         let mut quiet = example(State::Idle, NOW);
         quiet.sessions.clear();
-        assert!(names(&panel(&quiet, true, ALL, &Still(NOW), 1.0)).contains(&"No sessions right now".to_string()));
+        assert!(names(&panel(&quiet, true, ALL, &Still(NOW), 1.0, Body::Black)).contains(&"No sessions right now".to_string()));
+    }
+
+    #[test]
+    fn the_time_under_a_ring_always_fits() {
+        let c = Still(NOW);
+        let h = 3_600_000;
+        assert_eq!(brief(&c, NOW + 73 * 60_000), "3:50 PM");
+        assert_eq!(brief(&c, NOW + 10 * h), "12:37 AM", "tomorrow, but within a day");
+        assert_eq!(brief(&c, NOW + 49 * h), "Thu 3 PM");
+        assert_eq!(brief(&c, NOW + 30 * 24 * h), "Jan 28");
+        for i in 0..24 * 7 {
+            let w = text::width(&brief(&c, NOW + i * h), style(12.0, 400.0, 86.0));
+            assert!(w <= 65.0, "{} is {w} wide", brief(&c, NOW + i * h));
+        }
     }
 
     #[test]
     fn a_session_without_a_window_has_no_show_button() {
-        let p = panel(&example(State::Idle, NOW), true, &|s| s.name == "website", &Still(NOW), 1.0);
+        let p = panel(&example(State::Idle, NOW), true, &|s| s.name == "website", &Still(NOW), 1.0, Body::Black);
         assert!(!names(&p).contains(&"Show api-server".to_string()) && names(&p).contains(&"Show website".to_string()));
     }
 
     #[test]
     fn offline_says_it_waits_and_a_key_says_how_it_is_paid() {
-        let p = panel(&example(State::Offline, NOW), true, ALL, &Still(NOW), 1.0);
+        let p = panel(&example(State::Offline, NOW), true, ALL, &Still(NOW), 1.0, Body::Black);
         assert!(names(&p)[0].contains("Offline") && names(&p)[0].contains("No internet. Waiting to reconnect"), "{}", names(&p)[0]);
         let mut s = example(State::Working, NOW);
         s.line = Some("key:backup".into());
-        let p = panel(&s, true, ALL, &Still(NOW), 1.0);
+        let p = panel(&s, true, ALL, &Still(NOW), 1.0, Body::Black);
         assert!(names(&p)[0].contains("Credit pay as you go") && names(&p)[0].contains("Never resets") && names(&p)[0].contains("Work is back at 7:00 PM"), "{}", names(&p)[0]);
     }
 
@@ -591,7 +647,7 @@ mod tests {
     fn a_signed_out_line_in_use_says_so() {
         let mut s = example(State::Needs, NOW);
         s.line = Some("account:side".into());
-        let p = panel(&s, true, ALL, &Still(NOW), 1.0);
+        let p = panel(&s, true, ALL, &Still(NOW), 1.0, Body::Black);
         assert!(names(&p)[0].starts_with("Side projects, Needs you. Signed out, Sign in again in the app. Another account takes over"), "{}", names(&p)[0]);
     }
 

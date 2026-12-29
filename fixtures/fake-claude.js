@@ -120,7 +120,13 @@ if (failsLeft > 0) {
   const end = () => {
     if (process.env.FAKE_CLAUDE_FAIL_OFFLINE && !offline()) return setTimeout(end, 50);
     fire('StopFailure', { error: process.env.FAKE_CLAUDE_FAIL_ERROR || 'server_error', last_assistant_message: process.env.FAKE_CLAUDE_FAIL_TEXT });
-    if (process.env.FAKE_CLAUDE_FAIL_TYPES_MS) setTimeout(() => fire('UserPromptSubmit', { prompt: 'never mind' }), Number(process.env.FAKE_CLAUDE_FAIL_TYPES_MS));
+    record({ kind: 'failed', account, session: sessionId });
+    if (process.env.FAKE_CLAUDE_FAIL_TYPES_MS) {
+      setTimeout(() => {
+        fire('UserPromptSubmit', { prompt: 'never mind' });
+        record({ kind: 'typed', account, session: sessionId });
+      }, Number(process.env.FAKE_CLAUDE_FAIL_TYPES_MS));
+    }
     setTimeout(() => {
       record({ kind: 'left alone', account, session: sessionId });
       process.exit(0);
