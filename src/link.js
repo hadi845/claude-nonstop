@@ -109,10 +109,18 @@ function check(origin, { timeoutMs = checkMs() } = {}) {
 const ownAddresses = () => Object.values(os.networkInterfaces()).flat().filter(Boolean);
 const hasNetwork = () => ownAddresses().some((a) => !a.internal);
 
-// Whether anything besides `except` answers, so the internet itself works.
+// Whether anything besides `except` answers, so the internet itself works. Requests that fail
+// together ask this one after the other: the answer holds for a moment.
+const SAME_MS = 500;
+let answered = { for: '', at: 0, works: null };
 function internetWorks(except = []) {
   const others = internetOrigins().filter((o) => !except.includes(o));
   if (!hasNetwork() || !others.length) return Promise.resolve(false);
+  const about = others.join(' ');
+  if (answered.for !== about || Date.now() - answered.at > SAME_MS) answered = { for: about, at: Date.now(), works: anyAnswers(others) };
+  return answered.works;
+}
+function anyAnswers(others) {
   return new Promise((resolve) => {
     let left = others.length;
     for (const origin of others) {

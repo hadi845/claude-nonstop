@@ -458,7 +458,8 @@ function start(ctx) {
   });
 }
 
-// How many sessions there are right now. The gateway doesn't sleep while there is one.
-const known = () => (prune(), sessions.size);
+// Whether a session is open or at work. The gateway doesn't sleep then. One that was only seen by
+// its requests counts while it's at work: nobody knows whether it's still open, and it's quiet.
+const open = () => (prune(), [...sessions.values()].some((s) => s.pid || s.flights || s.state !== 'idle'));
 
-module.exports = { known, start, hook, flight, answered, snapshot, watch, changed, fromHook, readBody, command, ORDER, HEAD, clear: () => { for (const s of [...sessions.values()]) forget(s); exhausted = false; } };
+module.exports = { open, start, hook, flight, answered, snapshot, watch, changed, fromHook, readBody, command, ORDER, HEAD, clear: () => { for (const s of [...sessions.values()]) forget(s); exhausted = false; } };

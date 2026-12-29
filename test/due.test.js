@@ -146,3 +146,18 @@ test('usage is read while requests go out or somebody looks, and never otherwise
   await nap(100);
   assert.ok(asked() > then);
 });
+
+test('only an open or working session keeps the gateway from sleeping', () => {
+  const live = require('../src/live');
+  const sleeps = require('../src/rest');
+  live.clear();
+  assert.equal(sleeps.busy(), null);
+  // VS Code, seen by its requests: while one is under way, and not once it's quiet.
+  const flight = live.flight({ headers: { 'user-agent': 'claude-cli/2.1.358 (external, claude-vscode)' } }, { client: 'claude', main: true });
+  assert.equal(live.open(), true);
+  assert.equal(sleeps.busy(), 'a session is open');
+  flight.end({});
+  assert.equal(live.open(), false);
+  assert.equal(sleeps.busy(), null);
+  live.clear();
+});

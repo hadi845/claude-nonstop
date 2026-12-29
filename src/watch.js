@@ -53,4 +53,4 @@ function watchFile(file, changed) {
   };
 }
 
-module.exports = { watchFile };
+module.exports = { watchFile, signature };

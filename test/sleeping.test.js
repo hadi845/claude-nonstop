@@ -41,11 +41,22 @@ const alive = (p) => { try { process.kill(p, 0); return true; } catch { return f
 const asleep = async () => { let last; await wait('it to sleep', () => { last = pid() || last; return !pid() && !(last && alive(last)); }); };
 const pids = new Set();
 
+// How many notch programs run out of the folder with the built programs.
+function notches() {
+  const { spawnSync } = require('child_process');
+  const r = process.platform === 'win32'
+    ? spawnSync('powershell', ['-NoProfile', '-Command', `@(Get-CimInstance Win32_Process -Filter "Name='claude-nonstop-notch.exe'" | Where-Object { $_.ExecutablePath -eq '${path.join(built, 'claude-nonstop-notch.exe')}' }).Count`], { encoding: 'utf8' })
+    : spawnSync('pgrep', ['-c', '-f', path.join(built, 'claude-nonstop-notch')], { encoding: 'utf8' });
+  return Number(r.stdout.trim()) || 0;
+}
+
 let api;
 let token;
 const send = async (stream = false) => {
   const r = await call(`${base}/v1/messages`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: { model: 'claude-haiku-5-5', max_tokens: 20, stream, messages: [{ role: 'user', content: 'hi' }] } });
-  if (pid()) pids.add(pid());
+  // It answers first, and writes down who it is right after.
+  await wait('the gateway to say who it is', () => pid() && alive(pid()));
+  pids.add(pid());
   return r;
 };
 const run = (args) => new Promise((resolve) => { const c = spawn(process.execPath, [BIN, ...args], { env: process.env, stdio: 'ignore', windowsHide: true }); c.on('exit', (code) => resolve(code)); c.unref(); if (args.includes('--direct')) resolve(c); });
@@ -62,6 +73,7 @@ before(async () => {
 after(() => {
   if (skip) return;
   require('../src/native').closeDoor();
+  require('child_process').spawnSync(path.join(built, require('../src/native').NAMES.notch), ['--quit'], { env: process.env });
   for (const p of [...pids, pid()]) if (p && alive(p)) process.kill(p);
   if (api.close) api.close();
 });
@@ -151,4 +163,6 @@ test('switched off and on while it runs', { skip, timeout: 90000 }, async () => 
   assert.ok(alive(pid()));
   assert.equal(fs.existsSync(path.join(home, 'door.json')), false);
   console.log(`refused while changing hands: ${bad}`);
+  // The notch and the widget are off as well, so now there's no reason left for the program.
+  await wait('the notch program to end', () => notches() === 0);
 });

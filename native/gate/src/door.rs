@@ -54,6 +54,10 @@ struct Inner {
     wake: Option<u64>,
     /// The addresses were given back.
     over: bool,
+    /// The notch's own stream, straight to the gateway. Shared, not duplicated: on Windows a
+    /// duplicate made right after connecting with a time limit believes it isn't connected, and
+    /// can't end it.
+    stream: Option<Arc<TcpStream>>,
 }
 
 pub struct Door {
@@ -61,7 +65,7 @@ pub struct Door {
     changed: Condvar,
     run: Vec<String>,
     /// The addresses held, and whether they're the encrypted ones.
-    held: Vec<(SocketAddr, bool)>,
+    held: Vec<Place>,
     tools: Tools,
 }
 
@@ -88,8 +92,11 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
+/// An address, and whether it's one for encrypted connections.
+type Place = (SocketAddr, bool);
+
 /// door.json: which addresses, and what to start.
-fn plan(text: &str) -> Option<(Vec<(SocketAddr, bool)>, Vec<String>)> {
+fn plan(text: &str) -> Option<(Vec<Place>, Vec<String>)> {
     let j = Json::parse(text)?;
     let places: Vec<_> = j.get("addresses").list().iter().filter_map(|a| {
         let ip: IpAddr = a.get("host").text()?.parse().ok()?;
@@ -132,7 +139,7 @@ impl Door {
             }
         }
         let held = listeners.iter().map(|(_, at, secure)| (*at, *secure)).collect();
-        let door = Arc::new(Door { inner: Mutex::new(Inner { state: State::Asleep, open: 0, failed: 0, run: 0, to: None, wake: wake_file(), over: false }), changed: Condvar::new(), run, held, tools });
+        let door = Arc::new(Door { inner: Mutex::new(Inner { state: State::Asleep, open: 0, failed: 0, run: 0, to: None, wake: wake_file(), over: false, stream: None }), changed: Condvar::new(), run, held, tools });
         for (l, _, secure) in listeners {
             let d = door.clone();
             thread(64 * 1024, move || d.accept(l, secure)).ok()?;
@@ -302,8 +309,14 @@ impl Door {
             if let Ok(mut h) = HERE.lock() {
                 *h = None;
             }
-            if let Some(to) = &mut self.lock().to {
+            let mut i = self.lock();
+            if let Some(to) = &mut i.to {
                 let _ = to.write_all(b"yours\n");
+            }
+            // The notch asks at the public address from now on, like everybody else. What it
+            // hears there also tells it whether there's still anything to show.
+            if let Some(s) = i.stream.take() {
+                let _ = s.shutdown(Shutdown::Both);
             }
         }
         self.changed.notify_all();
@@ -352,7 +365,17 @@ impl Door {
             };
             drop(i);
             if let Some(a) = address() {
-                let _ = Address { port, ..a }.follow(|text| tell(News::Snapshot(text.to_string())));
+                let keep = |s: &Arc<TcpStream>| {
+                    let mut i = self.lock();
+                    if i.over {
+                        // Let go in this very moment.
+                        let _ = s.shutdown(Shutdown::Both);
+                    } else {
+                        i.stream = Some(s.clone());
+                    }
+                };
+                let _ = Address { port, ..a }.follow_from(keep, |text| tell(News::Snapshot(text.to_string())));
+                self.lock().stream = None;
             }
         }
     }
@@ -379,7 +402,8 @@ fn replace_myself(tools: &Tools) {
 
 /// Passes bytes on both ways until both sides are done.
 fn splice(client: TcpStream, server: TcpStream) {
-    let (Ok(from_client), Ok(to_server)) = (client.try_clone(), server.try_clone()) else { return };
+    let (client, server) = (Arc::new(client), Arc::new(server));
+    let (from_client, to_server) = (client.clone(), server.clone());
     let _ = (client.set_nodelay(true), server.set_nodelay(true));
     let (done, up) = std::sync::mpsc::channel::<()>();
     let started = thread(64 * 1024, move || {
@@ -449,6 +473,11 @@ mod tests {
                     let mut line = String::new();
                     r.read_line(&mut line).unwrap();
                     match line.trim() {
+                        // The notch's own stream: one snapshot, and then nothing for a long time.
+                        l if l.starts_with("GET /api/events") => {
+                            (&s).write_all(b"HTTP/1.1 200 OK\r\n\r\ndata: {}\n\n").unwrap();
+                            let _ = r.read_to_string(&mut line);
+                        }
                         "how" => (&s).write_all(hello.as_bytes()).unwrap(),
                         "tired" => {
                             drop((s, r));
@@ -554,7 +583,13 @@ mod tests {
         d.lock().wake = Some(now() + 300);
         let listening = d.clone();
         let runs = d.lock().run;
-        std::thread::spawn(move || listening.listen(&|_| {}));
+        std::fs::write(dir.join("notch.json"), format!(r#"{{"port":{port},"token":"t","pid":1}}"#)).unwrap();
+        let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let end = ended.clone();
+        std::thread::spawn(move || {
+            listening.listen(&|_| {});
+            end.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
         wait("the timer", || d.lock().run > runs);
         ask(port, "tired");
         wait("it to sleep", || state(&d) == State::Asleep);
@@ -564,7 +599,9 @@ mod tests {
         assert!(ask(port, "how").contains("\"why\":\"due\""));
 
         // The setting is switched off: the address is free, and the gateway is told so.
+        wait("the notch's own stream", || d.lock().stream.is_some());
         ask(port, "off");
+        wait("the stream to end", || ended.load(std::sync::atomic::Ordering::SeqCst));
         wait("the gateway to hear it", || dir.join("yours").exists());
         assert!(!active());
         wait("the address to be free", || TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok());

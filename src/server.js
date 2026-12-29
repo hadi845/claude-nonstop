@@ -26,22 +26,15 @@ const keystore = require('./keystore');
 const memory = require('./memory');
 const events = require('./events');
 const live = require('./live');
-const { watchFile } = require('./watch');
+const { watchFile, signature } = require('./watch');
 const hostsfile = require('./hostsfile');
 const tls = require('./tls');
 const { FRIENDLY_HOST, allowShortNames, hostAllowed, isShortName, isLoopback } = require('./hosts');
 const { ensureHome, writeJson, readJson, log } = require('./files');
 const pkg = require('../package.json');
 
-function mtime(file) {
-  try {
-    return fs.statSync(file).mtimeMs;
-  } catch {
-    return 0;
-  }
-}
-
-// Settings and the vault are re-read whenever their files change, so keys added from the
+// Settings and the vault are re-read whenever their files change (a time alone wouldn't do: two
+// saves can fall into the same tick of the clock), so keys added from the
 // CLI or another process are picked up without a restart.
 function createContext() {
   const cache = { vaultAt: -1, cfgAt: -1, vault: null, cfg: null };
@@ -50,13 +43,13 @@ function createContext() {
   return {
     ports: null,
     current() {
-      if (!cache.vault || mtime(paths.VAULT) !== cache.vaultAt) {
+      if (!cache.vault || signature(paths.VAULT) !== cache.vaultAt) {
         cache.vault = vault.loadWithTokens();
-        cache.vaultAt = mtime(paths.VAULT);
+        cache.vaultAt = signature(paths.VAULT);
       }
-      if (!cache.cfg || mtime(paths.CONFIG) !== cache.cfgAt) {
+      if (!cache.cfg || signature(paths.CONFIG) !== cache.cfgAt) {
         cache.cfg = config.load();
-        cache.cfgAt = mtime(paths.CONFIG);
+        cache.cfgAt = signature(paths.CONFIG);
       }
       return { cfg: cache.cfg, vault: cache.vault };
     },

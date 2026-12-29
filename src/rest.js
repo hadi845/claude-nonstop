@@ -74,7 +74,7 @@ function busy() {
   if (require('./ui').working()) return 'a job is running';
   if (require('./mcpauth').waiting()) return 'a connector is being signed in';
   if (require('./ssh').status().length) return 'an SSH tunnel is open';
-  if (require('./live').known()) return 'a session is open';
+  if (require('./live').open()) return 'a session is open';
   if (require('./link').waiting()) return 'requests are waiting for the connection';
   if (require('./checks').checking().length) return 'a line is being checked';
   if (require('./due').busy() || require('./native').status().installing) return 'something due is being done';

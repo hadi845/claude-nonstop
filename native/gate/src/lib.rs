@@ -10,6 +10,7 @@ use notch_core::json::Json;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 #[derive(Clone, PartialEq)]
@@ -94,15 +95,23 @@ pub fn address() -> Option<Address> {
     Some(Address { port, known: port, token: j.get("token").text()?.to_string() })
 }
 
+/// A connection that another thread can end while this one waits for it to say something.
+struct Shared(Arc<TcpStream>);
+impl Read for Shared {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        (&*self.0).read(b)
+    }
+}
+
 impl Address {
     // HTTP/1.0, so the answer comes as it is and not cut into chunks.
-    fn ask(&self, method: &str, path: &str, body: &str) -> io::Result<BufReader<TcpStream>> {
+    fn ask(&self, method: &str, path: &str, body: &str) -> io::Result<BufReader<Shared>> {
         let mut s = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, self.port).into(), Duration::from_secs(3))?;
         s.set_nodelay(true)?;
         s.set_read_timeout(Some(Duration::from_secs(10)))?;
         let all = format!("{method} {path} HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", self.known, self.token, body.len());
         s.write_all(all.as_bytes())?;
-        Ok(BufReader::with_capacity(4096, s))
+        Ok(BufReader::with_capacity(4096, Shared(Arc::new(s))))
     }
 
     /// One request: its status, and the body.
@@ -115,14 +124,19 @@ impl Address {
     }
 
     /// Reads the live stream until it ends, and hands over each snapshot as it comes.
-    pub fn follow(&self, mut each: impl FnMut(&str)) -> io::Result<()> {
+    pub fn follow(&self, each: impl FnMut(&str)) -> io::Result<()> {
+        self.follow_from(|_| (), each)
+    }
+    /// The same, and `begun` gets the connection, to end it from another thread.
+    fn follow_from(&self, begun: impl FnOnce(&Arc<TcpStream>), mut each: impl FnMut(&str)) -> io::Result<()> {
         let mut r = self.ask("GET", "/api/events?only=notch&ping=0", "")?;
+        begun(&r.get_ref().0);
         let status = head(&mut r)?;
         if status != 200 {
             return Err(io::Error::other(format!("the gateway answered {status}")));
         }
         // From here on there's only waiting: for a change, or for the gateway to go away.
-        r.get_ref().set_read_timeout(None)?;
+        r.get_ref().0.set_read_timeout(None)?;
         let mut line = String::new();
         loop {
             line.clear();
