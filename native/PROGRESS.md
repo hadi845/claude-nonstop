@@ -24,12 +24,33 @@ At `a64a8bf`, 8 tests failed on this PC, and the suite took 132 s. All fixed, an
 
 - **Step 1**: live state (`src/live.js`), hooks, tokens, stream, settings, one-time app links. No file is checked on a timer any more (`src/watch.js`); a test starts the real gateway and counts. Tried with the real Claude Code 2.1.332 in a terminal: thinking, idle, and Esc.
 
+- **Step 2**: the closed notch on Windows (`native/core`, `native/notch`, `native/measure`). All states, four edges, thin line, numbers, dragging, shrinking and hiding, dropping down for 5 s, full screen, lock, battery saver, reduced motion, reconnecting. `--demo` shows it without a gateway. Compared with the design at 100% on the screen and at 125% and 150% in drawn pictures.
+
+### Building the native parts here
+
+    source /tmp/rust.sh      (or set these by hand)
+    CARGO_HOME, RUSTUP_HOME and CARGO_TARGET_DIR: %LOCALAPPDATA%\claude-nonstop-build\{cargo,rustup,target}
+    PATH for this shell only: ...\cargo\bin and ...\mingw\bin
+    RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-gnullvm
+
+### Measured on this PC (i5-10210U, Windows 11, 1920×1080 at 100%)
+
+| Notch, 30 s | CPU | Wake-ups | Private memory | Limit (60 s) |
+|---|---|---|---|---|
+| Nothing happening | 0.13 ms | 0 | 1.3 MB | 5 ms, 5, 10 MB |
+| Icon moving | 0.29 ms | 0 | 1.2 MB | 30 ms, 10 MB |
+| Thin line | 0.17 ms | 0 | 1.3 MB | 5 ms, 5, 10 MB |
+| No gateway | 0.16 ms | 0 | 1.2 MB | 5 ms, 5, 10 MB |
+
 ## Next
 
-- Step 2: the closed notch on Windows. Rust isn't installed on this PC yet.
+- Step 3: the open panel.
 
 ## Untested
 
 - Codex, Cursor and the Claude desktop app aren't on this PC. Their waits come from Codex's source and Anthropic's documentation, not from running them.
 - Real sleep and real Wi-Fi changes. The parts that notice them are tested with a jumped clock and closed sockets.
 - macOS and Linux: only by CI.
+- The window manager's share at 8 steps a second is worked out from the measured line (about 4 ms/s), not measured by itself: other programs on this PC keep it busy.
+- An administrator's window under the thin line: the code is there, but starting one needs a prompt only a person can answer.
+- Two screens, and a real 150% screen.

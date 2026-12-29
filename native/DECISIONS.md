@@ -24,3 +24,23 @@ Made without asking, as `native/BRIEF.md` says. Newest last.
 14. **Other tools are `thinking` during a request and `working` between a tool call and the next request.** The spec had `working` for any request. This way the states mean the same as with hooks. For it, a reply that passes through is searched for the few fixed words that mark a tool call, and nothing else.
 15. **A request is cancelled when its client leaves before the answer starts.** It used to run on, which spent usage on an answer nobody got. It's also how a stopped turn is seen before Claude Code 2.1.335.
 16. **A session on API keys looks for a free account while a turn runs,** not every 5 minutes around the clock.
+
+## Step 2
+
+17. **DirectComposition without a graphics device, instead of Windows.UI.Composition.** The first throwaway test: `Windows.UI.Composition` needs a Direct3D device for its surfaces, which alone can take more than the 10 MB the notch may use. Here each picture is a small hidden (cloaked) layered window, whose content DirectComposition shows and moves. The animations run in the window manager just the same. Measured: a turning bitmap costs our process 0.00 ms of CPU, 0 wake-ups and 0.9 MB in 20 s.
+18. **Movement goes in 8 steps a second, not on every frame.** The window manager's own work was measured by comparing 53 random rounds with and without a turning icon, on this PC (i5-10210U, Intel graphics):
+
+    | Movement | Extra work of the window manager |
+    |---|---|
+    | every frame (60/s) | 26.0 ± 1.4 ms/s, 2.6% of a core |
+    | 30 steps/s | 16.5 ± 1.5 |
+    | 20 steps/s | 9.6 ± 1.1 |
+    | 12 steps/s | 6.4 ± 1.4 |
+    | the limit | 5.0, 0.5% of a core |
+
+    It costs about half a millisecond for each changed frame, so only fewer frames help. At 8 steps the dots turn like a classic spinner, 12 steps a round. All parts step at the same moments, so the four bars cost no more than one icon. To change it: `STEPS_A_SECOND` in `core/src/motion.rs`.
+19. **Two windows: one shows, one feels.** The pictures' window lets everything through and has room for the light around the notch. A second, invisible one is exactly as large as the notch and gets the pointer. So the transparent corners and the light never catch a click.
+20. **Pressing on the thin line.** The second throwaway test, with real mouse input over a window that records what it gets. The spec's way (make the window click-through, then send the press on) doesn't work: the change takes effect too late, and Windows ignores a second press of a button that's already down. What works: hide the feeling window, send a release and then the press. Click, press and hold, drag, right click and double click all reach the window beneath.
+21. **No connection has its own look:** the three dots, grey and still, grey rings, and a thin line in three equal parts. The design has five states; this sixth one follows its rule that every state differs in shape, not only in colour.
+22. **Our own rasteriser** (exact coverage, about 300 lines) instead of a graphics crate. The only library in `core` reads the font.
+23. **Rust with the `gnullvm` target on this PC.** Microsoft's build tools need an administrator, and PATH may not be changed. Everything is in `%LOCALAPPDATA%\claude-nonstop-build` and can be deleted. CI builds with Microsoft's tools.

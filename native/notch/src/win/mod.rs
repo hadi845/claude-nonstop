@@ -1,0 +1,634 @@
+//! The notch on Windows: one thread that sleeps in GetMessage, and one that sleeps reading the
+//! gateway's stream.
+
+mod compose;
+mod face;
+mod system;
+mod under;
+
+use crate::gateway::{self, News};
+use crate::options::Options;
+use compose::{Composer, PICTURES};
+use face::{Face, Look};
+use notch_core::json::quote;
+use notch_core::model::{example, Clock, Edge, NotchSettings, Snapshot, State};
+use notch_core::place::{self, Area, Shown, Situation};
+use std::cell::RefCell;
+use system::{Screen, WallClock};
+use windows::core::{w, Result, PCWSTR};
+use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{RegisterPowerSettingNotification, POWERBROADCAST_SETTING};
+use windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
+use windows::Win32::System::SystemServices::{GUID_CONSOLE_DISPLAY_STATE, GUID_POWER_SAVING_STATUS};
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SendInput, SetCapture, TrackMouseEvent, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT, TME_LEAVE, TRACKMOUSEEVENT};
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+const TOUCH: PCWSTR = w!("claude-nonstop notch");
+/// From the thread that listens to the gateway; the text's address travels with it.
+const NEWS: u32 = WM_APP + 1;
+const GONE: u32 = WM_APP + 2;
+const UNDER: u32 = WM_APP + 3;
+
+// One-shot timers, by name.
+const REST: usize = 1;
+const DROP: usize = 3;
+const CHANGE: usize = 4;
+const SETTLED: usize = 5;
+const NEXT: usize = 6;
+const QUIET: usize = 7;
+
+/// What happened, to be dealt with once Windows has finished telling it. A window procedure
+/// can be called in the middle of our own calls, so it only takes notes.
+enum Event {
+    News(Option<String>),
+    /// Something under the notch changed; true when the window in front only moved.
+    Under(bool),
+    Move(i32, i32),
+    Left,
+    Press(i32, i32),
+    Release(i32, i32),
+    Menu(i32, i32),
+    PressRight,
+    LostCapture,
+    Timer(usize),
+    Screen,
+    Wishes,
+    Locked(bool),
+    Display(bool),
+    Saver(bool),
+    Quit,
+}
+
+thread_local! {
+    static EVENTS: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
+    static HAND: std::cell::Cell<HWND> = const { std::cell::Cell::new(HWND(std::ptr::null_mut())) };
+    /// A look is on its way: Some(true) when a window only moved.
+    static LOOKING: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    static DISPATCHING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+fn note(e: Event) {
+    EVENTS.with_borrow_mut(|v| v.push(e));
+    // Windows tells some things (the screen was locked, say) from inside GetMessage, which then
+    // sleeps on. A message of our own gets us out of it.
+    if !DISPATCHING.get() {
+        let _ = unsafe { PostMessageW(Some(HAND.get()), WM_NULL, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+extern "system" fn picture_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe { DefWindowProcW(h, m, w, l) }
+}
+
+extern "system" fn touch_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let at = || {
+        let mut p = POINT { x: l.0 as i16 as i32, y: (l.0 >> 16) as i16 as i32 };
+        let _ = unsafe { ClientToScreen(h, &mut p) };
+        (p.x, p.y)
+    };
+    match m {
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEMOVE => {
+            let (x, y) = at();
+            note(Event::Move(x, y));
+        }
+        // WM_MOUSELEAVE
+        0x02A3 => note(Event::Left),
+        WM_LBUTTONDOWN => {
+            let (x, y) = at();
+            note(Event::Press(x, y));
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = at();
+            note(Event::Release(x, y));
+        }
+        WM_RBUTTONDOWN => note(Event::PressRight),
+        WM_RBUTTONUP => {
+            let (x, y) = at();
+            note(Event::Menu(x, y));
+        }
+        WM_CAPTURECHANGED => note(Event::LostCapture),
+        WM_TIMER => {
+            // Each one is for one moment, never a rhythm.
+            let _ = unsafe { KillTimer(Some(h), w.0) };
+            note(Event::Timer(w.0));
+        }
+        NEWS => note(Event::News(Some(*unsafe { Box::from_raw(l.0 as *mut String) }))),
+        GONE => note(Event::News(None)),
+        UNDER => note(Event::Under(LOOKING.take() == Some(true))),
+        WM_DPICHANGED | WM_DISPLAYCHANGE => note(Event::Screen),
+        WM_SETTINGCHANGE => note(Event::Wishes),
+        // WTS_SESSION_LOCK and _UNLOCK
+        WM_WTSSESSION_CHANGE if w.0 == 7 || w.0 == 8 => note(Event::Locked(w.0 == 7)),
+        WM_POWERBROADCAST if w.0 as u32 == PBT_POWERSETTINGCHANGE => {
+            let s = unsafe { &*(l.0 as *const POWERBROADCAST_SETTING) };
+            if s.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
+                note(Event::Display(s.Data[0] != 0));
+            } else if s.PowerSetting == GUID_POWER_SAVING_STATUS {
+                note(Event::Saver(s.Data[0] != 0));
+            }
+        }
+        WM_CLOSE => note(Event::Quit),
+        WM_DESTROY => {}
+        _ => return unsafe { DefWindowProcW(h, m, w, l) },
+    }
+    LRESULT(if m == WM_POWERBROADCAST { 1 } else { 0 })
+}
+
+struct App {
+    composer: Composer,
+    face: Face,
+    touch: HWND,
+    under: under::Watch,
+    /// Whether the window in front touched the notch, and filled the screen, at the last look.
+    front: (bool, bool),
+    clock: WallClock,
+    options: Options,
+    snapshot: Snapshot,
+    /// The gateway answers.
+    connected: bool,
+    set: NotchSettings,
+    sit: Situation,
+    screen: Screen,
+    shown: Shown,
+    place: Area,
+    still: bool,
+    saver: bool,
+    locked: bool,
+    display_off: bool,
+    /// Where the pointer rests, waiting for the notch to open.
+    rest: Option<(i32, i32)>,
+    /// Where the button went down, and whether it has moved since.
+    press: Option<(i32, i32)>,
+    tracking: bool,
+    /// The pointer is let through to the window beneath until it has left.
+    through: bool,
+    demo_step: usize,
+}
+
+const DEMO: [(State, u32); 8] = [(State::Thinking, 5), (State::Working, 5), (State::Needs, 9), (State::Working, 4), (State::Idle, 5), (State::Thinking, 3), (State::Limit, 9), (State::Offline, 5)];
+
+impl App {
+    fn new(inst: HINSTANCE, touch: HWND, options: Options) -> Result<App> {
+        let composer = Composer::new(inst)?;
+        let mut app = App {
+            face: Face::new(&composer)?,
+            composer,
+            touch,
+            // Told in the middle of GetMessage, so it takes a message of our own to get out of it.
+            // One look for however many reports come at once.
+            under: under::Watch::start(|only_moved| {
+                let waiting = LOOKING.get();
+                if waiting.is_none() || (waiting == Some(true) && !only_moved) {
+                    LOOKING.set(Some(only_moved));
+                }
+                if waiting.is_none() {
+                    let _ = unsafe { PostMessageW(Some(HAND.get()), UNDER, WPARAM(0), LPARAM(0)) };
+                }
+            }),
+            front: (false, false),
+            clock: WallClock,
+            snapshot: Snapshot::default(),
+            connected: false,
+            set: NotchSettings::default(),
+            sit: Situation::default(),
+            screen: system::screen(),
+            shown: Shown::Nothing,
+            place: Area::default(),
+            still: system::wants_still(),
+            saver: false,
+            locked: false,
+            display_off: false,
+            rest: None,
+            press: None,
+            tracking: false,
+            through: false,
+            demo_step: 0,
+            options,
+        };
+        if app.options.demo.is_some() {
+            app.demo();
+        }
+        Ok(app)
+    }
+
+    fn timer(&self, id: usize, ms: u32) {
+        unsafe { SetTimer(Some(self.touch), id, ms, None) };
+    }
+    fn no_timer(&self, id: usize) {
+        let _ = unsafe { KillTimer(Some(self.touch), id) };
+    }
+
+    /// Made-up data for `--demo`.
+    fn demo(&mut self) {
+        let fixed = self.options.demo.flatten();
+        let (state, seconds) = fixed.map_or(DEMO[self.demo_step % DEMO.len()], |s| (s, 0));
+        let mut s = example(state, self.clock.now());
+        s.notch.edge = self.options.edge.unwrap_or(if self.set == NotchSettings::default() { Edge::Top } else { self.set.edge });
+        s.notch.at = self.set.at;
+        s.notch.thin = self.options.thin;
+        s.notch.numbers = self.options.numbers;
+        s.notch.over = self.options.over.unwrap_or_default();
+        self.connected = true;
+        self.take(s);
+        if fixed.is_none() {
+            self.timer(NEXT, seconds * 1000);
+        }
+    }
+
+    /// Something new from the gateway.
+    fn take(&mut self, s: Snapshot) {
+        let loud = s.state != self.snapshot.state && s.state.loud();
+        let calm = s.state != self.snapshot.state && !s.state.loud();
+        if !self.sit.dragging {
+            self.set = s.notch.clone();
+        }
+        self.snapshot = s;
+        if loud {
+            // Seen for a while, even over an app.
+            self.sit.dropped = true;
+            self.timer(DROP, 5000);
+        } else if calm {
+            self.sit.dropped = false;
+            self.no_timer(DROP);
+        }
+        self.wait_for_changes();
+        self.look();
+    }
+
+    /// One timer for the next moment something on the closed notch changes by itself: usage
+    /// that resets, or the end of "Hide for an hour".
+    fn wait_for_changes(&self) {
+        let now = self.clock.now();
+        let next = [self.snapshot.next_change(now), self.set.hidden_until.filter(|t| *t > now)].into_iter().flatten().min();
+        match next {
+            Some(t) => self.timer(CHANGE, (t - now + 500).clamp(1000, 24 * 86_400_000) as u32),
+            None => self.no_timer(CHANGE),
+        }
+    }
+
+    fn scale(&self) -> f32 {
+        self.options.scale.unwrap_or(self.screen.scale)
+    }
+
+    /// Where the closed notch stands at full size.
+    fn icons_place(&self) -> Area {
+        let size = place::closed_px(&self.set, false, self.scale());
+        place::spot(self.screen.free, self.set.edge, self.set.at, size, size)
+    }
+    fn thin_place(&self) -> Area {
+        place::spot(self.screen.free, self.set.edge, self.set.at, place::closed_px(&self.set, false, self.scale()), place::closed_px(&self.set, true, self.scale()))
+    }
+
+    /// Looks at what's under the notch, then shows what fits.
+    fn look(&mut self) {
+        if !self.set.on || self.locked || self.display_off {
+            self.under.rest();
+            return self.update(true);
+        }
+        self.under.follow_front();
+        self.sit.full_screen = under::full_screen(self.screen.all);
+        self.sit.covered = under::covered(self.icons_place());
+        self.update(true);
+    }
+
+    fn update(&mut self, gently: bool) {
+        self.sit.away = self.locked || self.display_off;
+        let shown = place::shown(&self.sit, &self.set, self.clock.now());
+        let state = if self.connected { self.snapshot.state } else { State::Offline };
+        let left = self.snapshot.left();
+        let look = Look {
+            shown,
+            state,
+            edge: self.set.edge,
+            left: (left.0.round() as i32, left.1.round() as i32),
+            number: self.set.numbers.then(|| self.snapshot.number(&self.clock)),
+            moving: place::moving(shown, self.still || self.saver),
+            scale: self.scale(),
+            icons: self.icons_place(),
+            thin: self.thin_place(),
+        };
+        self.place = if shown == Shown::Thin { look.thin } else { look.icons };
+        let changed = shown != self.shown;
+        self.shown = shown;
+        let _ = self.face.show(look, gently && !self.still);
+        self.touchable();
+        if changed {
+            // When the movement is over, what isn't shown any more is let go.
+            self.timer(SETTLED, 700);
+        }
+    }
+
+    /// The window that feels the pointer: exactly as large as what's shown, and seen by nobody.
+    fn touchable(&self) {
+        // Over an administrator's window a press can't be passed on, so it must never land here.
+        let blocked = place::lets_clicks_through(&self.sit, &self.set, self.shown) && under::front_is_elevated();
+        unsafe {
+            if self.shown == Shown::Nothing || self.through || blocked {
+                let _ = ShowWindow(self.touch, SW_HIDE);
+                return;
+            }
+            let p = self.place;
+            let _ = SetWindowPos(self.touch, Some(HWND_TOPMOST), p.x as i32, p.y as i32, p.w as i32, p.h as i32, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+        }
+    }
+
+    // -------------------------------------------------------------- the pointer
+
+    fn moved(&mut self, x: i32, y: i32) {
+        if !self.tracking {
+            let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.touch, dwHoverTime: 0 };
+            self.tracking = unsafe { TrackMouseEvent(&mut t).is_ok() };
+        }
+        let far = |from: (i32, i32), by: f32| ((x - from.0) as f32).hypot((y - from.1) as f32) >= by * self.scale();
+        if let Some(from) = self.press {
+            if !self.sit.dragging && far(from, 6.0) {
+                self.sit.dragging = true;
+                self.no_timer(REST);
+            }
+            if self.sit.dragging {
+                self.drag(x, y);
+            }
+            return;
+        }
+        if self.set.click_to_open || self.sit.open {
+            return;
+        }
+        // It opens once the pointer rests on it, so passing over it does nothing.
+        if self.rest.is_none_or(|r| far(r, 5.0)) {
+            self.rest = Some((x, y));
+            self.timer(REST, 320);
+        }
+    }
+
+    fn drag(&mut self, x: i32, y: i32) {
+        let (edge, at) = place::nearest(self.screen.free, x as f32, y as f32);
+        self.set.edge = edge;
+        self.set.at = at;
+        self.sit.covered = false;
+        self.update(false);
+        // It follows the pointer, whichever way its shape is turned.
+        let p = self.place;
+        self.face.follow(Area::new(x as f32 - p.w / 2.0, y as f32 - p.h / 2.0, p.w, p.h));
+    }
+
+    fn pressed(&mut self, x: i32, y: i32) {
+        self.no_timer(REST);
+        self.rest = None;
+        if place::lets_clicks_through(&self.sit, &self.set, self.shown) {
+            // The press was meant for what lies beneath: step aside, and press again there.
+            self.pass_on(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP);
+            return;
+        }
+        self.press = Some((x, y));
+        unsafe { SetCapture(self.touch) };
+    }
+
+    fn pass_on(&mut self, down: windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS, up: windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+        // Hidden, not just see-through: a window that isn't there can't be hit, from this moment
+        // on. Making it see-through takes effect too late for the press that follows. Nobody
+        // sees the difference, since it shows nothing itself.
+        self.through = true;
+        let _ = unsafe { ShowWindow(self.touch, SW_HIDE) };
+        let press = |f| INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: f, ..Default::default() } } };
+        let key = if down == MOUSEEVENTF_LEFTDOWN { VK_LBUTTON } else { VK_RBUTTON };
+        // Already released again (a quick click): the whole click goes on, not half of it.
+        let held = unsafe { GetAsyncKeyState(key.0 as i32) } < 0;
+        // Windows passes no second press on for a button that's already down: up first, then.
+        let sent = if held { vec![press(up), press(down)] } else { vec![press(down), press(up)] };
+        unsafe { SendInput(&sent, size_of::<INPUT>() as i32) };
+        // Nothing tells us that the pointer has left while it goes through. One look after a
+        // while is enough, and another only while it's still there.
+        self.timer(QUIET, 1200);
+    }
+
+    fn released(&mut self, x: i32, y: i32) {
+        let Some(_) = self.press.take() else { return };
+        let _ = unsafe { ReleaseCapture() };
+        if !self.sit.dragging {
+            return self.open();
+        }
+        self.sit.dragging = false;
+        let (edge, at) = place::nearest(self.screen.free, x as f32, y as f32);
+        self.set.edge = edge;
+        self.set.at = at;
+        self.face.follow_no_more();
+        self.look();
+        self.save(&format!("{{\"notch\":{{\"edge\":{},\"at\":{at:.4}}}}}", quote(edge.name())));
+    }
+
+    /// Keeps a setting: the gateway writes it down and tells everybody, us included.
+    fn save(&self, body: &str) {
+        self.ask("PATCH", "/api/settings", body.to_string());
+    }
+
+    /// A small request, on a thread of its own so the screen never waits for it.
+    fn ask(&self, method: &'static str, path: &'static str, body: String) {
+        if self.options.demo.is_some() {
+            return;
+        }
+        let _ = std::thread::Builder::new().stack_size(128 * 1024).spawn(move || {
+            if let Some(a) = gateway::address() {
+                let _ = a.request(method, path, &body);
+            }
+        });
+    }
+
+    fn open(&mut self) {
+        // The panel comes with step 3.
+        self.rest = None;
+    }
+
+    // -------------------------------------------------------------- everything that happens
+
+    /// Returns false when it's time to go.
+    fn handle(&mut self, e: Event) -> bool {
+        match e {
+            Event::News(Some(text)) => {
+                if let Some(s) = Snapshot::parse(&text) {
+                    self.connected = true;
+                    self.take(s);
+                }
+            }
+            Event::News(None) => {
+                self.connected = false;
+                self.update(true);
+            }
+            Event::Under(only_moved) => {
+                // A window that's dragged about says so 60 times a second. It matters only when
+                // it starts or stops touching the notch.
+                let front = under::front_touches(self.icons_place(), self.screen.all);
+                if !only_moved || front != self.front {
+                    self.front = front;
+                    self.look();
+                }
+            }
+            Event::Move(x, y) => self.moved(x, y),
+            Event::Left => {
+                self.tracking = false;
+                self.rest = None;
+                self.no_timer(REST);
+            }
+            Event::Press(x, y) => self.pressed(x, y),
+            Event::Release(x, y) => self.released(x, y),
+            Event::PressRight => {
+                if place::lets_clicks_through(&self.sit, &self.set, self.shown) {
+                    self.pass_on(MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP);
+                }
+            }
+            Event::Menu(..) => {}
+            Event::LostCapture => {
+                if self.press.take().is_some() && self.sit.dragging {
+                    self.sit.dragging = false;
+                    self.set = self.snapshot.notch.clone();
+                    self.face.follow_no_more();
+                    self.look();
+                }
+            }
+            Event::Timer(REST) => {
+                if self.rest.take().is_some() {
+                    self.open();
+                }
+            }
+            Event::Timer(DROP) => {
+                self.sit.dropped = false;
+                self.look();
+            }
+            Event::Timer(CHANGE) => {
+                // Usage has reset, or the hour is over: the gateway knows the new numbers.
+                self.wait_for_changes();
+                self.look();
+                self.ask("POST", "/api/network", "{}".into());
+            }
+            Event::Timer(SETTLED) => self.face.tidy(),
+            Event::Timer(NEXT) => {
+                self.demo_step += 1;
+                self.demo();
+            }
+            Event::Timer(QUIET) => {
+                let mut p = POINT::default();
+                let _ = unsafe { GetCursorPos(&mut p) };
+                if self.place.holds(p.x as f32, p.y as f32, 1.0) {
+                    self.timer(QUIET, 1200);
+                } else {
+                    self.through = false;
+                    self.touchable();
+                }
+            }
+            Event::Screen => {
+                self.screen = system::screen();
+                self.look();
+            }
+            Event::Wishes => {
+                let (screen, still) = (system::screen(), system::wants_still());
+                if screen != self.screen || still != self.still {
+                    self.screen = screen;
+                    self.still = still;
+                    self.look();
+                }
+            }
+            Event::Locked(on) => {
+                self.locked = on;
+                self.look();
+            }
+            Event::Display(on) => {
+                self.display_off = !on;
+                self.look();
+            }
+            Event::Saver(on) => {
+                self.saver = on;
+                self.update(true);
+            }
+            Event::Quit => return false,
+            Event::Timer(_) => {}
+        }
+        true
+    }
+}
+
+/// A name for this person's copy: each claude-nonstop folder may have one notch.
+fn copy_name() -> String {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for b in gateway::home().to_string_lossy().to_lowercase().bytes() {
+        h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("claude-nonstop-notch-{h:016x}")
+}
+
+pub fn run(options: Options) -> i32 {
+    match unsafe { start(options) } {
+        Ok(()) => 0,
+        Err(e) => {
+            crate::log(&format!("couldn't start: {e}"));
+            1
+        }
+    }
+}
+
+unsafe fn start(options: Options) -> Result<()> {
+    unsafe {
+        let name = system::wide(copy_name());
+        let title = PCWSTR(name.as_ptr());
+        if options.quit {
+            if let Ok(running) = FindWindowW(TOUCH, title) {
+                let _ = PostMessageW(Some(running), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+            return Ok(());
+        }
+        // One copy only: a second start does nothing.
+        let _one = CreateMutexW(None, false, title)?;
+        if options.demo.is_none() && GetLastError() == ERROR_ALREADY_EXISTS {
+            return Ok(());
+        }
+        let inst: HINSTANCE = GetModuleHandleW(None)?.into();
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(picture_proc), hInstance: inst, lpszClassName: PICTURES, ..Default::default() });
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(touch_proc), hInstance: inst, lpszClassName: TOUCH, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() });
+        notch_core::text::use_system_fonts(system::find_font);
+        let touch = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, TOUCH, title, WS_POPUP, 0, 0, 1, 1, None, None, Some(inst), None)?;
+        HAND.set(touch);
+        let _ = WTSRegisterSessionNotification(touch, NOTIFY_FOR_THIS_SESSION);
+        for what in [&GUID_CONSOLE_DISPLAY_STATE, &GUID_POWER_SAVING_STATUS] {
+            let _ = RegisterPowerSettingNotification(HANDLE(touch.0), what, DEVICE_NOTIFY_WINDOW_HANDLE);
+        }
+        let live = options.demo.is_none();
+        let mut app = App::new(inst, touch, options)?;
+        if live {
+            let to = touch.0 as usize;
+            let _ = std::thread::Builder::new().stack_size(192 * 1024).spawn(move || {
+                let send = |m: u32, l: isize| {
+                    let _ = PostMessageW(Some(HWND(to as *mut _)), m, WPARAM(0), LPARAM(l));
+                };
+                gateway::listen(
+                    |news| match news {
+                        News::Snapshot(text) => send(NEWS, Box::into_raw(Box::new(text)) as isize),
+                        News::Gone => send(GONE, 0),
+                    },
+                    |seen| system::wait_for(&gateway::file(), seen),
+                );
+            });
+        }
+        app.look();
+        let mut m = MSG::default();
+        while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&m);
+            DISPATCHING.set(true);
+            DispatchMessageW(&m);
+            loop {
+                let all = EVENTS.with_borrow_mut(std::mem::take);
+                if all.is_empty() {
+                    break;
+                }
+                for e in all {
+                    if !app.handle(e) {
+                        return Ok(());
+                    }
+                }
+            }
+            DISPATCHING.set(false);
+        }
+        Ok(())
+    }
+}
