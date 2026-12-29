@@ -332,7 +332,7 @@ Nothing is hidden. Here's everything, and how each part is undone:
 
 ## Updating
 
-claude-nonstop checks GitHub for a new release every hour (and a minute after it starts) and installs it by itself, so you rarely need to do anything. It installs only releases signed with the claude-nonstop release key (see [Security and privacy](#security-and-privacy)). To update right now:
+claude-nonstop checks GitHub for a new release every day (and a minute after it starts) and installs it by itself, so you rarely need to do anything. It installs only releases signed with the claude-nonstop release key (see [Security and privacy](#security-and-privacy)). To update right now:
 
 ```bash
 claude-nonstop update

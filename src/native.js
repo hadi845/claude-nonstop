@@ -15,7 +15,7 @@ const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const paths = require('./paths');
 const config = require('./config');
-const { log, ensureHome } = require('./files');
+const { log, ensureHome, writeJson } = require('./files');
 const pkg = require('../package.json');
 
 const ROOT = path.join(paths.HOME, 'native');
@@ -89,6 +89,38 @@ function follow(cfg) {
   if (now && !wasWanted) open('notch');
   wasWanted = now;
 }
+
+// ---------------------------------------------------------------- holding the addresses
+
+// With door.json there, the notch program holds the gateway's addresses while the gateway sleeps
+// (rest.js). It says which ones, and what to start. Nothing in it is secret.
+const DOOR = path.join(paths.HOME, 'door.json');
+const writeDoor = (addresses) => writeJson(DOOR, { addresses, run: [process.execPath, paths.APP_SCRIPT, 'serve', '--behind'] });
+const forgetDoor = () => fs.rmSync(DOOR, { force: true });
+const hasDoor = () => fs.existsSync(DOOR);
+
+// At login, and for every command that needs the gateway: the notch program answers for it.
+// False when it doesn't, and then the gateway has to run by itself.
+async function startDoor(cfg) {
+  if (!cfg.sleeps || !program('notch')) return false;
+  const { addresses, answeredByAnother } = require('./server');
+  writeDoor(addresses(cfg, Boolean(require('./tls').serverOptions())));
+  if (open('notch') && (await answeredByAnother(cfg.port))) return true;
+  log("rest: the notch program doesn't answer, so the gateway runs without it");
+  forgetDoor();
+  spawnSync(program('notch'), ['--quit'], { windowsHide: true, timeout: 10000 });
+  return false;
+}
+
+// Ends the notch program and with it the addresses it holds.
+function closeDoor() {
+  if (!hasDoor()) return;
+  forgetDoor();
+  if (program('notch')) spawnSync(program('notch'), ['--quit'], { windowsHide: true, timeout: 10000 });
+}
+
+let later = false;
+const replaceLater = (yes) => (later = yes);
 
 // ---------------------------------------------------------------- putting them in place
 
@@ -219,7 +251,7 @@ async function sure() {
   if (installedVersion() === pkg.version && (program('notch') || program('app'))) return { ok: true, changed: false };
   try {
     const left = await install(pkg.version);
-    if (wanted(config.load())) open('notch', ['--replace']);
+    if (!later && wanted(config.load())) open('notch', ['--replace']);
     return { ok: true, changed: true, left };
   } catch (err) {
     log(`native: ${pkg.version} wasn't installed: ${err.message}`);
@@ -290,7 +322,7 @@ async function remove() {
       await nap(100);
     }
   }
-  const files = ['notch.json', 'notch.log', 'app.log', 'app-window.json', 'app-data'].map((n) => path.join(paths.HOME, n));
+  const files = ['door.json', 'wake.json', 'memory.json', 'notch.json', 'notch.log', 'app.log', 'app-window.json', 'app-data'].map((n) => path.join(paths.HOME, n));
   for (let i = 0; i < 50 && files.some((f) => fs.existsSync(f)); i++) {
     for (const f of files) {
       try {
@@ -303,4 +335,4 @@ async function remove() {
   return had;
 }
 
-module.exports = { ROOT, NAMES, TARGETS, target, archiveName, signedText, folder, program, installedVersion, open, follow, ensure, install, status, menuEntry, remove };
+module.exports = { ROOT, NAMES, TARGETS, target, archiveName, signedText, folder, program, installedVersion, open, follow, writeDoor, forgetDoor, startDoor, closeDoor, replaceLater, ensure, install, status, menuEntry, remove };

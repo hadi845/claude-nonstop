@@ -260,29 +260,6 @@ test('an expired sign-in is renewed through Claude Code, not passed over (a serv
   }
 });
 
-test('the gateway renews sign-ins that are about to expire, before any request needs them', async () => {
-  useAccounts('ok');
-  const dir = config.load().accounts[0].configDir;
-  signInFakeAccount(dir, 'ok', { expiresAt: Date.now() + 2 * 60000 });
-  try {
-    await require('../src/gateway').renewExpiring(config.load());
-    const after = JSON.parse(fs.readFileSync(path.join(dir, '.credentials.json'), 'utf8')).claudeAiOauth.expiresAt;
-    assert.ok(after > Date.now() + 3600000);
-
-    // A paused account is kept alive too; one with time left costs nothing.
-    config.update((c) => (c.accounts[0].enabled = false));
-    signInFakeAccount(dir, 'ok', { expiresAt: Date.now() + 2 * 60000 });
-    const probes = () => readFakeLog().filter((e) => e.kind === 'probe').length;
-    await require('../src/gateway').renewExpiring(config.load());
-    assert.ok(JSON.parse(fs.readFileSync(path.join(dir, '.credentials.json'), 'utf8')).claudeAiOauth.expiresAt > Date.now() + 3600000, 'paused, still renewed');
-    const before = probes();
-    await require('../src/gateway').renewExpiring(config.load());
-    assert.equal(probes(), before, 'nothing spent while the sign-in has time left');
-  } finally {
-    noAccounts();
-  }
-});
-
 test("a burst rate limit on an account isn't a usage limit: it's skipped for seconds, and with nothing else the client is told to retry", async () => {
   useKeys('credit');
   useAccounts('burst', 'ok');

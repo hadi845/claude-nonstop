@@ -4,6 +4,8 @@
 //! The gateway writes its port and the notch's token to notch.json when it starts. When the
 //! stream ends, the notch waits for that file to be written again, instead of trying over and over.
 
+pub mod door;
+
 use notch_core::json::Json;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
@@ -12,14 +14,17 @@ use std::time::{Duration, SystemTime};
 
 #[derive(Clone, PartialEq)]
 pub struct Address {
-    pub port: u16,
+    /// Where it's asked. Behind the door that's a port of the gateway's own.
+    port: u16,
+    /// The port everybody knows it by. The gateway answers to no other name.
+    known: u16,
     token: String,
 }
 
 impl Address {
     /// The gateway's own page, without anything secret in it.
     pub fn origin(&self) -> String {
-        format!("http://127.0.0.1:{}", self.port)
+        format!("http://127.0.0.1:{}", self.known)
     }
 }
 
@@ -86,7 +91,7 @@ pub fn written() -> Option<SystemTime> {
 pub fn address() -> Option<Address> {
     let j = Json::parse(&std::fs::read_to_string(file()).ok()?)?;
     let port = j.get("port").number().filter(|p| (1.0..65536.0).contains(p))? as u16;
-    Some(Address { port, token: j.get("token").text()?.to_string() })
+    Some(Address { port, known: port, token: j.get("token").text()?.to_string() })
 }
 
 impl Address {
@@ -95,7 +100,7 @@ impl Address {
         let mut s = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, self.port).into(), Duration::from_secs(3))?;
         s.set_nodelay(true)?;
         s.set_read_timeout(Some(Duration::from_secs(10)))?;
-        let all = format!("{method} {path} HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", self.port, self.token, body.len());
+        let all = format!("{method} {path} HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", self.known, self.token, body.len());
         s.write_all(all.as_bytes())?;
         Ok(BufReader::with_capacity(4096, s))
     }
@@ -153,8 +158,12 @@ pub enum News {
 }
 
 /// Listens for as long as the program runs. `wait` blocks until notch.json is written again
-/// (each system has its own way to hear of that), given when it was last written.
-pub fn listen(tell: impl Fn(News), wait: impl Fn(Option<SystemTime>)) {
+/// (each system has its own way to hear of that), given when it was last written. With door.json
+/// there, it holds the gateway's addresses first, and wakes the gateway when it's needed.
+pub fn listen(tell: impl Fn(News), wait: impl Fn(Option<SystemTime>), tools: Option<door::Tools>) {
+    if let Some(d) = tools.and_then(door::Door::open) {
+        d.listen(&tell);
+    }
     loop {
         let seen = written();
         if let Some(a) = address() {
@@ -185,7 +194,7 @@ mod tests {
             tx.send(String::from_utf8_lossy(&b[..n]).into_owned()).unwrap();
             s.write_all(answer.as_bytes()).unwrap();
         });
-        (Address { port, token: "t0ken".into() }, rx)
+        (Address { port, known: port, token: "t0ken".into() }, rx)
     }
 
     #[test]
@@ -203,7 +212,7 @@ mod tests {
     fn a_refusal_or_no_answer_is_an_error() {
         let (a, _rx) = fake("HTTP/1.1 403 Forbidden\r\n\r\n{}");
         assert!(a.follow(|_| panic!("nothing to hand over")).is_err());
-        assert!(Address { port: 1, token: String::new() }.request("GET", "/", "").is_err());
+        assert!(Address { port: 1, known: 1, token: String::new() }.request("GET", "/", "").is_err());
     }
 
     #[test]

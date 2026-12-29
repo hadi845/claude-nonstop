@@ -588,4 +588,8 @@ async function startLogin(accountId, { timeoutMs = 15 * 60000 } = {}) {
 
 const describe = (creds) => (!creds ? 'not signed in' : `${creds.email || 'signed in'}${creds.tier ? ` (${creds.tier})` : ''}`);
 
-module.exports = { findClient, stored, store, forget, refresh, current, setUp, quota, models, knownModels, pick, wrap, agentSystem, convoIds, agentCounts, familyOf, startLogin, describe, userAgent, codeAssist, codeAssistChat, meta, refreshVersion };
+// For memory.js: the lists of models, with those that aren't on an account's plan.
+const remember = () => [...modelCache].map(([id, v]) => [id, v.at, v.models, v.models.locked || []]);
+const recall = (m) => m.forEach(([id, at, models, locked]) => modelCache.set(id, { at, models: Object.assign(models, { locked }) }));
+
+module.exports = { remember, recall, findClient, stored, store, forget, refresh, current, setUp, quota, models, knownModels, pick, wrap, agentSystem, convoIds, agentCounts, familyOf, startLogin, describe, userAgent, codeAssist, codeAssistChat, meta, refreshVersion };

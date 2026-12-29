@@ -151,11 +151,38 @@ function refreshAll({ freshMs = 0 } = {}) {
   return Promise.all(due.map((a) => refresh(a, cfg).catch((err) => log(`usage: ${a.label}: ${err.message}`))));
 }
 
-// Runs in the gateway: fresh numbers every few minutes, cheaply (one small request each).
-function start() {
-  const every = Number(process.env.CLAUDE_NONSTOP_USAGE_EVERY_MS) || 5 * 60000;
-  setInterval(() => refreshAll({ freshMs: every - 30000 }), every).unref();
-  refreshAll();
+// Fresh numbers every few minutes, cheaply (one small request each), but only while requests go
+// out or somebody looks at them. Otherwise nothing changes, and nothing is asked.
+const EVERY = () => Number(process.env.CLAUDE_NONSTOP_USAGE_EVERY_MS) || 5 * 60000;
+let on = false;
+let timer = null;
+let used = false;
+let looking = 0;
+function round() {
+  timer = null;
+  if (!used && !looking) return;
+  used = false;
+  refreshAll({ freshMs: EVERY() * 0.9 });
+  timer = setTimeout(round, EVERY());
+  timer.unref();
+}
+function wanted() {
+  if (!on) return;
+  used = true;
+  if (!timer) round();
+}
+// Somebody opened the page (true) or closed it again (false).
+function looked(open) {
+  looking = Math.max(0, looking + (open ? 1 : -1));
+  if (open) wanted();
+}
+// Runs in the gateway.
+function start({ now = true } = {}) {
+  on = true;
+  events.bus.on('event', (e) => {
+    if (e.type === 'request') wanted();
+  });
+  if (now) refreshAll();
 }
 
-module.exports = { credentialsChangedAt, keychainService, readCredentials, parse, describe, refresh, refreshAll, start };
+module.exports = { wanted, looked, credentialsChangedAt, keychainService, readCredentials, parse, describe, refresh, refreshAll, start };

@@ -114,6 +114,8 @@ async function serve(args) {
   try {
     marketplace.ensure();
   } catch {}
+  // With the gateway asleep most of the time, the notch program answers in its place.
+  if (await require('./native').startDoor(cfg)) return 0;
   try {
     await require('./server').serve();
   } catch (err) {

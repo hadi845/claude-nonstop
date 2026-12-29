@@ -267,4 +267,5 @@ async function probe(url, headers) {
   }
 }
 
-module.exports = { discover, start, callback, accessToken, connected, saved, forget, clientFor, saveClient, redirectUri, probe };
+module.exports = {
+  waiting: () => [...pending.values()].some((p) => Date.now() - p.at < 20 * 60000), discover, start, callback, accessToken, connected, saved, forget, clientFor, saveClient, redirectUri, probe };

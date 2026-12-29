@@ -458,4 +458,7 @@ function start(ctx) {
   });
 }
 
-module.exports = { start, hook, flight, answered, snapshot, watch, changed, fromHook, readBody, command, ORDER, HEAD, clear: () => { for (const s of [...sessions.values()]) forget(s); exhausted = false; } };
+// How many sessions there are right now. The gateway doesn't sleep while there is one.
+const known = () => (prune(), sessions.size);
+
+module.exports = { known, start, hook, flight, answered, snapshot, watch, changed, fromHook, readBody, command, ORDER, HEAD, clear: () => { for (const s of [...sessions.values()]) forget(s); exhausted = false; } };

@@ -9,6 +9,7 @@ mod open;
 mod sessions;
 mod system;
 mod under;
+mod vault;
 
 use gate::News;
 use crate::options::Options;
@@ -32,6 +33,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{RegisterPowerSettingNotification, POWERBROADCAST_SETTING};
 use windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
 use windows::Win32::System::SystemServices::{GUID_CONSOLE_DISPLAY_STATE, GUID_POWER_SAVING_STATUS};
+use windows::Win32::System::Recovery::{RegisterApplicationRestart, RESTART_NO_PATCH, RESTART_NO_REBOOT};
 use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SendInput, SetCapture, TrackMouseEvent, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -170,6 +172,8 @@ extern "system" fn touch_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
         WM_SETTINGCHANGE => note(Event::Wishes),
         // WTS_SESSION_LOCK and _UNLOCK
         WM_WTSSESSION_CHANGE if w.0 == 7 || w.0 == 8 => note(Event::Locked(w.0 == 7)),
+        // The computer was asleep, and timers don't count that.
+        WM_POWERBROADCAST if w.0 as u32 == PBT_APMRESUMEAUTOMATIC => gate::door::look(),
         WM_POWERBROADCAST if w.0 as u32 == PBT_POWERSETTINGCHANGE => {
             let s = unsafe { &*(l.0 as *const POWERBROADCAST_SETTING) };
             if s.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
@@ -642,7 +646,7 @@ impl App {
 
     /// A small request, on a thread of its own so the screen never waits for it.
     fn ask(&self, method: &'static str, path: &'static str, body: String) {
-        if self.options.demo.is_some() {
+        if self.options.demo.is_some() || (path == "/api/network" && gate::door::asleep()) {
             return;
         }
         let _ = std::thread::Builder::new().stack_size(128 * 1024).spawn(move || {
@@ -746,6 +750,10 @@ impl App {
         self.alone = false;
         self.front_then = unsafe { GetForegroundWindow() };
         self.sit.open = true;
+        // Numbers nobody needed for a while are read again, now that somebody looks.
+        if self.connected && self.snapshot.checked.is_none_or(|t| self.clock.now() - t > 5 * 60_000) {
+            self.ask("POST", "/api/look", "{}".into());
+        }
         self.keyboard = by_keyboard.then_some(None);
         self.under_pointer = None;
         self.update(true);
@@ -1022,8 +1030,9 @@ impl App {
                     self.connected = true;
                     self.take(s);
                     // Both switched off: nothing is left to show, so nothing is left running. The
-                    // gateway starts it again when one of them is switched on.
-                    if !(self.set.on || self.widget.on) {
+                    // gateway starts it again when one of them is switched on. Unless this program
+                    // holds the addresses of a gateway that may sleep.
+                    if !(self.set.on || self.widget.on) && !gate::door::active() {
                         return false;
                     }
                 }
@@ -1276,6 +1285,10 @@ unsafe fn start(options: Options) -> Result<()> {
             let _ = RegisterPowerSettingNotification(HANDLE(touch.0), what, DEVICE_NOTIFY_WINDOW_HANDLE);
         }
         let live = options.demo.is_none();
+        if live {
+            // If it ever crashes, Windows starts it again.
+            let _ = RegisterApplicationRestart(None, RESTART_NO_REBOOT | RESTART_NO_PATCH);
+        }
         let mut app = App::new(inst, touch, over_bar, options)?;
         if live {
             let to = touch.0 as usize;
@@ -1289,6 +1302,7 @@ unsafe fn start(options: Options) -> Result<()> {
                         News::Gone => send(GONE, 0),
                     },
                     |seen| system::wait_for(&gate::file(), seen),
+                    Some(gate::door::Tools { key: vault::key, log: crate::log }),
                 );
             });
         }

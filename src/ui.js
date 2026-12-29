@@ -180,7 +180,7 @@ function snapshot(ctx) {
     // Your relay order, accounts and keys mixed, as "account:<id>" / "key:<id>".
     order: relay.lines(cfg, v.keys).map((l) => relay.lineId(l.type, l.item.id)),
     pinned: cfg.pinned || null,
-    settings: { cooldownMinutes: cfg.cooldownMinutes, accountRecheckMinutes: cfg.accountRecheckMinutes, models: cfg.models, modelChoices: modelChoices(cfg, s), efforts: cfg.efforts, effortChoices: Object.fromEntries(['anthropic', 'openai', 'gemini'].map((id) => [id, providers.byId(id).efforts])), codexAuthFound: Boolean(openaiAuth.readCodexAuth()), desktopStrictSandbox: Boolean(cfg.desktopStrictSandbox), desktopSsh: cfg.desktopSsh !== false, desktopConnectors: (cfg.desktopConnectors || []).map((e) => ({ ...e, signIn: require('./connectorcatalog').describeAuth(e, v) })), desktopAccount: cfg.desktopAccount || 'default', desktopAlerts: cfg.desktopAlerts !== false, notch: cfg.notch, widget: cfg.widget },
+    settings: { cooldownMinutes: cfg.cooldownMinutes, accountRecheckMinutes: cfg.accountRecheckMinutes, models: cfg.models, modelChoices: modelChoices(cfg, s), efforts: cfg.efforts, effortChoices: Object.fromEntries(['anthropic', 'openai', 'gemini'].map((id) => [id, providers.byId(id).efforts])), codexAuthFound: Boolean(openaiAuth.readCodexAuth()), desktopStrictSandbox: Boolean(cfg.desktopStrictSandbox), desktopSsh: cfg.desktopSsh !== false, desktopConnectors: (cfg.desktopConnectors || []).map((e) => ({ ...e, signIn: require('./connectorcatalog').describeAuth(e, v) })), desktopAccount: cfg.desktopAccount || 'default', desktopAlerts: cfg.desktopAlerts !== false, notch: cfg.notch, widget: cfg.widget, sleeps: Boolean(cfg.sleeps) },
     // The notch with the widget, and the app window: whether they're on this computer.
     native: require('./native').status(),
     traffic: events.stats(),
@@ -640,6 +640,10 @@ function editSettings(body) {
         throw httpError(400, err.message);
       }
     }
+    if (typeof body.sleeps === 'boolean') {
+      if (body.sleeps && !require('./native').program('notch')) throw httpError(400, 'The notch program wakes the gateway again, and it isn\'t installed on this computer.');
+      c.sleeps = body.sleeps;
+    }
     if (typeof body.desktopStrictSandbox === 'boolean') c.desktopStrictSandbox = body.desktopStrictSandbox;
     if (typeof body.desktopSsh === 'boolean') c.desktopSsh = body.desktopSsh;
     if (typeof body.desktopAlerts === 'boolean') c.desktopAlerts = body.desktopAlerts;
@@ -746,7 +750,7 @@ function takeLink(code) {
 function notchMay(method, pathname, body) {
   const what = `${method} ${pathname}`;
   if (what === 'PATCH /api/settings') return Object.keys(body).length > 0 && Object.keys(body).every((k) => k === 'notch' || k === 'widget');
-  return ['GET /api/notch', 'PUT /api/pin', 'DELETE /api/pin', 'POST /api/checks', 'POST /api/app-link', 'POST /api/answered', 'POST /api/network'].includes(what);
+  return ['GET /api/notch', 'PUT /api/pin', 'DELETE /api/pin', 'POST /api/checks', 'POST /api/app-link', 'POST /api/answered', 'POST /api/network', 'POST /api/look'].includes(what);
 }
 
 async function route(method, pathname, body, ctx) {
@@ -756,6 +760,11 @@ async function route(method, pathname, body, ctx) {
   if (area === 'app-link' && method === 'POST' && !id) return appLink(ctx);
   // The person was seen at a terminal whose session waits for a permission (live.js).
   if (area === 'answered' && method === 'POST' && !id) return { ok: live.answered(String(body.session || '')) };
+  // The notch's panel was opened: numbers older than 5 minutes are read again.
+  if (area === 'look' && method === 'POST' && !id) {
+    require('./usage').wanted();
+    return { ok: true };
+  }
   // The computer's network just changed: worth one look, if the connection was lost.
   if (area === 'network' && method === 'POST' && !id) {
     link.look();
@@ -847,6 +856,7 @@ function streamEvents(req, res, query) {
   res.flushHeaders();
   const ping = query.get('ping') === '0' ? null : setInterval(() => res.write(': ping\n\n'), 25000);
   if (query.get('only') === 'notch') {
+    require('./rest').dontCount(req.socket);
     const stop = live.watch((text) => res.write(`data: ${text}\n\n`));
     req.on('close', () => {
       clearInterval(ping);
@@ -854,14 +864,24 @@ function streamEvents(req, res, query) {
     });
     return;
   }
+  // Somebody looks: numbers and models that are old are read again.
+  require('./usage').looked(true);
+  require('./models').wanted();
+  streams.add(res);
   const send = (event) => res.write(`data: ${JSON.stringify(event)}\n\n`);
   for (const event of events.recent()) send({ ...event, backlog: true });
   events.bus.on('event', send);
   req.on('close', () => {
     clearInterval(ping);
     events.bus.removeListener('event', send);
+    require('./usage').looked(false);
+    streams.delete(res);
   });
 }
+
+// The open pages. Ended when another gateway takes over; each page connects again by itself.
+const streams = new Set();
+const endStreams = () => streams.forEach((res) => res.end());
 
 async function handle(req, res, ctx) {
   const url = new URL(req.url, 'http://127.0.0.1');
@@ -928,4 +948,7 @@ async function handle(req, res, ctx) {
   }
 }
 
-module.exports = { handle, route };
+// Whether something started in the page is still going on: a sign-in, an import, a merge.
+const working = () => [...jobs.values(), ...imports.values()].some((j) => !j.done);
+
+module.exports = { endStreams, working, handle, route };

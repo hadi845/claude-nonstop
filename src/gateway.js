@@ -546,23 +546,6 @@ function renewalCause(item, err) {
   return { ...causesOf.fromAccount(item, { reason: '' }), kind: 'other', detail: err.message };
 }
 
-// Keeps every Claude.ai sign-in alive: one about to expire is renewed through Claude Code's
-// one-word usage check, so a request never waits for it and no account needs signing in
-// again. Paused accounts and accounts at their limit are kept alive too: Claude Code renews
-// the sign-in before it asks, even when the answer is a limit. Nothing is spent on a
-// sign-in that still has time left, so each account costs about one tiny request per
-// sign-in lifetime (a few a day). ChatGPT sign-ins renew themselves (openai-auth.js).
-async function renewExpiring(cfg) {
-  for (const account of cfg.accounts) {
-    if ((account.provider || 'anthropic') !== 'anthropic') continue;
-    const creds = usage.readCredentials(account);
-    if (creds && creds.expiresAt && creds.expiresAt < Date.now() + 10 * 60000) {
-      log(`gateway: ${account.label}: sign-in token expires soon, renewing it`);
-      await require('./checks').account(account);
-    }
-  }
-}
-
 // A Google account the gateway can use right now: its sign-in and Code Assist project.
 const geminiCredentials = (account, cfg) => vaultCredentials(account, cfg, googleAuth);
 
@@ -1548,4 +1531,12 @@ async function walkRaw(req, res, ctx, body, desktop, signal) {
   return { causes };
 }
 
-module.exports = { handle, claudeToken, renewExpiring, sameToken, sendError, readBody, isAccountToken, asPlainApiBody, asClaudeCodeBody, asSignInBody, clientOf, modelFor, KEYS_HEADER, LINE_HEADER };
+// For memory.js: which lines rest and until when, and what Gemini models refused.
+const remember = () => ({ busyUntil: [...busyUntil].filter(([, until]) => until > Date.now()), geminiLevelRefused: [...geminiLevelRefused], lastSaid });
+const recall = (m) => {
+  for (const [id, until] of m.busyUntil || []) if (until > Date.now()) busyUntil.set(id, until);
+  for (const x of m.geminiLevelRefused || []) geminiLevelRefused.add(x);
+  lastSaid = m.lastSaid || null;
+};
+
+module.exports = { remember, recall, handle, claudeToken, sameToken, sendError, readBody, isAccountToken, asPlainApiBody, asClaudeCodeBody, asSignInBody, clientOf, modelFor, KEYS_HEADER, LINE_HEADER };

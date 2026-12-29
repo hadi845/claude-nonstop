@@ -1,7 +1,7 @@
 'use strict';
 
 // Keeps claude-nonstop current without anyone re-running the installer. The background
-// gateway checks GitHub for a newer release 10 minutes after it starts and then once a
+// gateway checks GitHub for a newer release a minute after it starts and then once a
 // day, unpacks it next to the running copy, swaps it in, and restarts on it. Only copies
 // set up by install.sh / install.ps1 update themselves; an npm install updates via npm.
 //
@@ -195,24 +195,20 @@ async function checkNow() {
   return { ...result, restarting: Boolean(result.updated && restartWith) };
 }
 
-// Runs inside the gateway. `restart` is called after an update has been swapped in.
-function schedule(restart) {
-  restartWith = restart;
-  const run = async () => {
-    if (config.load().autoUpdate === false) return;
-    try {
-      const result = await checkAndInstall();
-      if (result.updated) return restart();
-      // The notch and the app window of this version, if they couldn't be fetched before.
-      await require('./native').ensure();
-    } catch (err) {
-      log(`update check failed: ${err.message}`);
-    }
-  };
-  // A new release reaches this computer within the hour: checked a minute after the gateway
-  // starts, then hourly (one small request to GitHub, well inside its unauthenticated limit).
-  setTimeout(run, Number(process.env.CLAUDE_NONSTOP_UPDATE_DELAY_MS || 60 * 1000)).unref();
-  setInterval(run, 60 * 60 * 1000).unref();
+// The look the gateway takes by itself: a minute after it starts, then once a day (due.js).
+async function look() {
+  if (config.load().autoUpdate === false) return;
+  try {
+    const result = await checkAndInstall();
+    if (result.updated && restartWith) return restartWith();
+    // The notch and the app window of this version, if they couldn't be fetched before.
+    await require('./native').ensure();
+  } catch (err) {
+    log(`update check failed: ${err.message}`);
+  }
 }
 
-module.exports = { signedByUs, sha256File, installRelease, RELEASE_KEYS, signedText, assetName, verifySignature, isNewer, latestRelease, installTarball, checkAndInstall, checkNow, schedule, managedInstall };
+// `restart` is called after an update has been swapped in.
+const whenUpdated = (restart) => (restartWith = restart);
+
+module.exports = { signedByUs, sha256File, installRelease, RELEASE_KEYS, signedText, assetName, verifySignature, isNewer, latestRelease, installTarball, checkAndInstall, checkNow, look, whenUpdated, managedInstall };

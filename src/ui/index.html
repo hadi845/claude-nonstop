@@ -818,6 +818,7 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; margin:
             <section class="card">
               <div class="card-head"><h2>Starting and closing</h2></div>
               <div class="set"><div><div class="name" id="login-label">Start at login</div><div class="sub">Starts the gateway and keeps it updated</div></div><button class="switch" type="button" role="switch" id="login-switch" data-act="toggle-login" data-fk="login" aria-labelledby="login-label"></button></div>
+              <div class="set" id="sleeps-row" hidden><div><div class="name" id="sleeps-label">Sleep when nobody uses it</div><div class="sub">The gateway stops after 10 quiet minutes. The notch holds its place and wakes it with the next request. New: try it for a while</div></div><button class="switch" type="button" role="switch" id="sleeps-switch" aria-labelledby="sleeps-label" aria-checked="false" data-act="toggle-sleeps" data-fk="sleeps"></button></div>
               <div class="set"><div><div class="name" id="shell-label">Plain claude command</div><div class="sub" id="shell-sub">Moves to the next line when a limit hits</div></div><button class="switch" type="button" role="switch" id="shell-switch" data-act="toggle-shell" data-fk="shell" aria-labelledby="shell-label"></button></div>
               <div class="set"><div><div class="name">Closing this window</div><div class="sub">The gateway, notch and widget keep running</div></div><span class="soft" id="closing">Quits the app</span></div>
             </section>
@@ -1992,6 +1993,9 @@ function renderSettings() {
   on('desktop-ssh', S.settings.desktopSsh);
   on('login-switch', S.service.installed);
   on('shell-switch', S.shell.installed);
+  // Only the notch program can wake it again.
+  $('#sleeps-row').hidden = !(S.native && S.native.notch) && !S.settings.sleeps;
+  on('sleeps-switch', Boolean(S.settings.sleeps));
   $('#shell-sub').textContent = S.shell.installed ? 'Moves to the next line when a limit hits' : 'Runs Claude Code directly, and stops at a limit';
   $('#ssh-sub').innerHTML = S.settings.desktopSsh ? 'Lets them open on your servers. Run <code>claude-nonstop ssh add</code> once for each' : 'The desktop app offers no SSH sessions';
   const account = $('#desktop-account');
@@ -2000,7 +2004,7 @@ function renderSettings() {
   if (document.activeElement !== account) { setHtml(account, list); account.value = S.settings.desktopAccount; }
   $('#secrets-sub').textContent = { win32: 'Locked to your Windows login', darwin: 'The key is in your macOS keychain' }[S.platform] || `The key is in ${S.keystore || 'your system keychain'}`;
   $('#secrets-sub').title = `The encryption key lives in ${S.keystore || 'your system keychain'}.`;
-  if (!ui.updateSaid) $('#updates-sub').textContent = `Checked every hour. You have ${S.version}`;
+  if (!ui.updateSaid) $('#updates-sub').textContent = `Checked every day. You have ${S.version}`;
   $('#check-update').disabled = busy.has('update');
   $('#check-update').innerHTML = busy.has('update') ? `${SPINNER}Checking…` : 'Check now';
   // Without the notch these settings are kept for later, and the page says why nothing shows.
@@ -3923,6 +3927,13 @@ const actions = {
     await api('PUT', '/api/service', { on });
     await refresh();
     toast(on ? 'The gateway starts when you log in, and keeps itself up to date.' : "The gateway keeps running now, but won't start by itself after you log in again.");
+  }),
+  'toggle-sleeps': (id, el) => withBusy('sleeps', async () => {
+    const on = !S.settings.sleeps;
+    el.setAttribute('aria-checked', String(on));
+    await api('PATCH', '/api/settings', { sleeps: on });
+    S.settings.sleeps = on;
+    toast(on ? 'The gateway sleeps from now on when nobody uses it. The next request wakes it.' : 'The gateway stays awake from now on.');
   }),
   'toggle-shell': (id, el) => withBusy('shell', async () => {
     const on = !S.shell.installed;

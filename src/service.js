@@ -202,6 +202,8 @@ const platform = () => ({ darwin: mac, linux, win32: windows })[process.platform
 
 // Stops a gateway started earlier (by `claude-nonstop ui` or a previous install).
 function stopRunning() {
+  // The notch program may be holding the addresses, and would start the gateway again.
+  require('./native').closeDoor();
   const info = readJson(paths.SERVER, null);
   if (!info || !info.pid || info.pid === process.pid) return;
   try {

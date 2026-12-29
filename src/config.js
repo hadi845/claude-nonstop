@@ -13,6 +13,7 @@ const DEFAULTS = {
   helperTtlMs: 120000, // how often a CLI session without the gateway asks for a key again
   probeModel: 'claude-haiku-5-5', // cheapest model, used for the 1-token key checks
   upstream: 'https://api.anthropic.com',
+  sleeps: false, // the gateway stops after 10 quiet minutes, and the notch wakes it (rest.js)
   autoUpdate: true, // the gateway installs new releases by itself
   desktopSsh: true, // the desktop app's SSH sessions (sshHostAllowlist ['*']); off sets []
   desktopStrictSandbox: false, // keep the desktop app's Code sessions to an allowlist of sites
