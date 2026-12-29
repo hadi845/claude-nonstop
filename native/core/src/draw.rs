@@ -33,6 +33,30 @@ pub fn notch_path(l: f32, t: f32, e: f32, r: f32, edge: Edge) -> Path {
     p.turned(turn)
 }
 
+/// The two corners where the notch flares into the edge, by themselves: `first` is the one at the
+/// start of the edge (left or top). For a platform that moves the shape's parts.
+pub fn flare(edge: Edge, first: bool, scale: f32) -> Bitmap {
+    let mut p = Path::new();
+    p.move_to(0.0, 0.0);
+    p.arc_to(6.0, 6.0, false, true, 6.0, 6.0);
+    p.line_to(6.0, 0.0);
+    let flip = if first { Turn::NONE } else { Turn { a: -1.0, e: 6.0, ..Turn::NONE } };
+    let turn = match edge {
+        Edge::Top => Turn::NONE,
+        Edge::Bottom => Turn { d: -1.0, f: 6.0, ..Turn::NONE },
+        Edge::Left => Turn { a: 0.0, b: 1.0, c: 1.0, d: 0.0, e: 0.0, f: 0.0 },
+        Edge::Right => Turn { a: 0.0, b: 1.0, c: -1.0, d: 0.0, e: 6.0, f: 0.0 },
+    };
+    let mut c = Canvas::new(6.0, 6.0, scale, 0.0, 0.0);
+    c.fill(&p.turned(flip).turned(turn), Color::hex(0));
+    c.finish()
+}
+
+/// Plain black, to be shown as large as needed.
+pub fn black() -> Bitmap {
+    Bitmap { w: 8, h: 8, px: vec![0xFF00_0000; 64] }
+}
+
 // ------------------------------------------------------------------ rings
 
 #[derive(Clone, Copy, Debug, PartialEq)]

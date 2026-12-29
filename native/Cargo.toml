@@ -15,3 +15,7 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Drawing is all arithmetic: without this, its tests take a minute.
+[profile.dev.package.notch-core]
+opt-level = 2

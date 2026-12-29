@@ -5,7 +5,7 @@
 mod common;
 use common::*;
 use std::time::Duration;
-use windows::core::{w, BOOL};
+use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -16,26 +16,7 @@ const UP: u32 = WM_LBUTTONUP;
 struct Touch(HWND);
 
 fn touch_of(pid: u32) -> Touch {
-    struct Look {
-        pid: u32,
-        found: HWND,
-    }
-    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
-        let look = unsafe { &mut *(l.0 as *mut Look) };
-        let mut pid = 0;
-        let mut class = [0u16; 64];
-        unsafe {
-            GetWindowThreadProcessId(h, Some(&mut pid));
-            let n = GetClassNameW(h, &mut class);
-            if pid == look.pid && String::from_utf16_lossy(&class[..n as usize]) == "claude-nonstop notch" {
-                look.found = h;
-            }
-        }
-        BOOL(1)
-    }
-    let mut look = Look { pid, found: HWND::default() };
-    let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut look as *mut _ as isize)) };
-    Touch(look.found)
+    Touch(touch_window(pid))
 }
 
 impl Touch {
@@ -165,6 +146,118 @@ fn drops_down_over_an_app_for_five_seconds_when_claude_needs_you() {
     g.send(&snapshot("needs", r#","over":"hide""#));
     wait("it to hide", || t.area().is_none());
     under.join().unwrap();
+}
+
+/// The open panel feels the pointer a little beyond its edges.
+const OPEN: Option<(i32, i32)> = Some((372 + 12, 440 + 12));
+
+fn opened(state: &str, notch: &str) -> (Gateway, Notch, Touch) {
+    let (g, n, t) = started(state, notch);
+    wait("the closed notch", || t.size() == Some((72, 28)));
+    let (x, y, w, h) = t.area().unwrap();
+    t.mouse(DOWN, x + w / 2, y + h / 2);
+    t.mouse(UP, x + w / 2, y + h / 2);
+    wait("the panel", || t.size() == OPEN);
+    (g, n, t)
+}
+
+/// Presses and releases on a place in the panel, in the design's units.
+fn press(t: &Touch, x: i32, y: i32) {
+    let (left, top, _, _) = t.area().unwrap();
+    t.mouse(DOWN, left + 6 + x, top + 6 + y);
+    t.mouse(UP, left + 6 + x, top + 6 + y);
+}
+
+fn asked(g: &Gateway, what: &str) {
+    wait(what, || g.asked.lock().unwrap().iter().any(|a| a.trim() == what));
+}
+
+#[test]
+fn the_panel_opens_on_a_click_and_what_is_pressed_in_it_happens() {
+    let (g, _n, t) = opened("working", "");
+    // Studio, the third account.
+    press(&t, 14 + 2 * 69 + 33, 330);
+    asked(&g, r#"PUT /api/pin {"type":"account","id":"studio"}"#);
+    // The switch is on: off means the line in use stays.
+    press(&t, 40, 415);
+    asked(&g, r#"PUT /api/pin {"type":"account","id":"main"}"#);
+    press(&t, 190, 415);
+    asked(&g, "POST /api/checks {}");
+    // Pressed on one thing and released on another: neither.
+    let before = g.asked.lock().unwrap().len();
+    let (left, top, _, _) = t.area().unwrap();
+    t.mouse(DOWN, left + 6 + 47, top + 6 + 330);
+    t.mouse(UP, left + 6 + 190, top + 6 + 415);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(g.asked.lock().unwrap().len(), before);
+    // The pointer isn't really there, so Windows says at once that it left. A moment later the
+    // panel closes.
+    t.mouse(WM_MOUSEMOVE, left + 100, top + 100);
+    wait("it to close", || t.size() == Some((72, 28)));
+}
+
+#[test]
+fn the_keyboard_moves_through_the_panel_and_closes_it() {
+    let (g, _n, t) = opened("needs", "");
+    let key = |k: usize| t.tell(WM_KEYDOWN, k);
+    const TAB: usize = 9;
+    const ENTER: usize = 13;
+    const ESCAPE: usize = 27;
+    key(TAB);
+    key(TAB);
+    // No session has a window here, so the accounts come first: the second one is Work.
+    key(ENTER);
+    asked(&g, r#"PUT /api/pin {"type":"account","id":"work"}"#);
+    key(ESCAPE);
+    wait("it to close", || t.size() == Some((72, 28)));
+}
+
+#[test]
+fn a_screen_reader_finds_every_part_of_the_panel_and_can_use_it() {
+    use windows::core::Interface;
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+    use windows::Win32::UI::Accessibility::*;
+    let (g, _n, t) = opened("working", "");
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+        let root = uia.ElementFromHandle(t.0).unwrap();
+        let all = root.FindAll(TreeScope_Children, &uia.CreateTrueCondition().unwrap()).unwrap();
+        let parts: Vec<IUIAutomationElement> = (0..all.Length().unwrap()).map(|i| all.GetElement(i).unwrap()).collect();
+        let names: Vec<String> = parts.iter().map(|p| p.CurrentName().unwrap().to_string()).collect();
+        assert!(names[0].starts_with("Main account, Working. 81% session resets"), "{names:?}");
+        for want in ["api-server: Editing router.js", "Use Studio, 100%", "Sign in to Side projects", "Switch for me", "Open app"] {
+            assert!(names.iter().any(|n| n == want), "{want} in {names:?}");
+        }
+        let named = |n: &str| &parts[names.iter().position(|x| x == n).unwrap()];
+        assert_eq!(named("Switch for me").CurrentControlType().unwrap(), UIA_ButtonControlTypeId);
+        let toggle: IUIAutomationTogglePattern = named("Switch for me").GetCurrentPattern(UIA_TogglePatternId).unwrap().cast().unwrap();
+        assert_eq!(toggle.CurrentToggleState().unwrap(), ToggleState_On);
+        let place = named("Use Studio, 100%").CurrentBoundingRectangle().unwrap();
+        let (left, top, w, h) = t.area().unwrap();
+        assert!(place.left > left && place.right < left + w && place.top > top && place.bottom < top + h, "{place:?}");
+        let press: IUIAutomationInvokePattern = named("Use Studio, 100%").GetCurrentPattern(UIA_InvokePatternId).unwrap().cast().unwrap();
+        press.Invoke().unwrap();
+    }
+    asked(&g, r#"PUT /api/pin {"type":"account","id":"studio"}"#);
+}
+
+#[test]
+fn the_panel_shows_new_numbers_and_never_opens_over_full_screen_or_a_locked_one() {
+    let (g, _n, t) = opened("working", "");
+    for state in ["needs", "limit", "idle", "thinking", "offline"] {
+        g.send(&snapshot(state, ""));
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(t.size(), OPEN, "{state}");
+    }
+    t.tell(WM_WTSSESSION_CHANGE, 7);
+    wait("it to go", || t.area().is_none());
+    // The gateway goes away while it's open: it says so, and doesn't fall over.
+    t.tell(WM_WTSSESSION_CHANGE, 8);
+    wait("it to come back", || t.area().is_some());
+    g.stop();
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(t.area().is_some());
 }
 
 #[test]

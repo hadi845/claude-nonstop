@@ -10,7 +10,7 @@ use notch_core::raster::Bitmap;
 use std::cell::Cell;
 use windows::core::{w, Interface, Result, BOOL, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, POINT, SIZE};
-use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice2, IDCompositionAnimation, IDCompositionDesktopDevice, IDCompositionTarget, IDCompositionVisual2, IDCompositionVisual3};
+use windows::Win32::Graphics::DirectComposition::{DCompositionCreateDevice2, IDCompositionAnimation, IDCompositionDesktopDevice, IDCompositionRectangleClip, IDCompositionTarget, IDCompositionVisual2, IDCompositionVisual3};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
 use windows::Win32::Graphics::Gdi::{CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, DIB_RGB_COLORS};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -130,12 +130,6 @@ impl Group {
         let o = self.visual.cast::<IDCompositionVisual3>()?;
         unsafe { o.SetOpacity(&self.composer.moves(m)?) }
     }
-    pub fn slide(&self, x: &Moves, y: &Moves) -> Result<()> {
-        unsafe {
-            self.visual.SetOffsetX(&self.composer.moves(x)?)?;
-            self.visual.SetOffsetY(&self.composer.moves(y)?)
-        }
-    }
     /// Grows or shrinks around a point.
     pub fn scale(&self, x: &Moves, y: &Moves, cx: f32, cy: f32) -> Result<()> {
         unsafe {
@@ -149,6 +143,55 @@ impl Group {
     }
     pub fn unscaled(&self) {
         let _ = unsafe { self.visual.SetTransform(None) };
+    }
+}
+
+/// A rounded rectangle that everything in a group is cut to, and that can move and grow.
+pub struct Clip {
+    composer: Composer,
+    clip: IDCompositionRectangleClip,
+}
+
+impl Clip {
+    pub fn on(composer: &Composer, group: &Group) -> Result<Clip> {
+        unsafe {
+            let clip = composer.dev.CreateRectangleClip()?;
+            group.visual.SetClip(&clip)?;
+            Ok(Clip { composer: composer.clone(), clip })
+        }
+    }
+    /// Left, top, right and bottom.
+    pub fn moves(&self, sides: [&Moves; 4]) -> Result<()> {
+        unsafe {
+            self.clip.SetLeft(&self.composer.moves(sides[0])?)?;
+            self.clip.SetTop(&self.composer.moves(sides[1])?)?;
+            self.clip.SetRight(&self.composer.moves(sides[2])?)?;
+            self.clip.SetBottom(&self.composer.moves(sides[3])?)
+        }
+    }
+    /// The corners' radius: top left, top right, bottom right, bottom left. 0 stays sharp.
+    pub fn round(&self, r: &Moves, corners: [bool; 4]) -> Result<()> {
+        unsafe {
+            let a = &self.composer.moves(r)?;
+            let c = &self.clip;
+            if corners[0] {
+                c.SetTopLeftRadiusX(a)?;
+                c.SetTopLeftRadiusY(a)?;
+            }
+            if corners[1] {
+                c.SetTopRightRadiusX(a)?;
+                c.SetTopRightRadiusY(a)?;
+            }
+            if corners[2] {
+                c.SetBottomRightRadiusX(a)?;
+                c.SetBottomRightRadiusY(a)?;
+            }
+            if corners[3] {
+                c.SetBottomLeftRadiusX(a)?;
+                c.SetBottomLeftRadiusY(a)?;
+            }
+            Ok(())
+        }
     }
 }
 
@@ -204,6 +247,21 @@ impl Picture {
         unsafe {
             let _ = self.visual.SetOffsetX2(x);
             let _ = self.visual.SetOffsetY2(y);
+        }
+    }
+    /// Shown this much larger than it was drawn: for plain black, and for shadows.
+    pub fn stretched(&self, x: f32, y: f32) -> Result<()> {
+        unsafe {
+            let t = self.composer.dev.CreateScaleTransform()?;
+            t.SetScaleX2(x)?;
+            t.SetScaleY2(y)?;
+            self.visual.SetTransform(&t)
+        }
+    }
+    pub fn slide(&self, x: &Moves, y: &Moves) -> Result<()> {
+        unsafe {
+            self.visual.SetOffsetX(&self.composer.moves(x)?)?;
+            self.visual.SetOffsetY(&self.composer.moves(y)?)
         }
     }
     /// Turns around a point of its own, for as long as it's there.

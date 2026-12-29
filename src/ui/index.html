@@ -635,7 +635,7 @@ select.model-input { text-align: left; cursor: pointer; appearance: none; -webki
 .menu-item[aria-checked="false"] .check { visibility: hidden; }
 
 .mini-seg { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; flex: none; padding: 2px; border-radius: 8px; background: var(--track); }
-.mini-seg .seg-thumb { width: calc((100% - 4px) / 3); border-radius: 6px; }
+.mini-seg .seg-thumb { width: calc((100% - 4px) / var(--n, 3)); border-radius: 6px; }
 .mini-seg button { position: relative; z-index: 1; height: 26px; padding: 0 12px; border: 0; border-radius: 6px; background: none; font-size: 0.8125rem; font-weight: 500; cursor: pointer; white-space: nowrap; transition: opacity 0.12s ease; }
 .mini-seg button:active { opacity: 0.55; }
 
@@ -662,6 +662,8 @@ main { position: relative; z-index: 1; }
   main { padding: 8px 16px 56px 40px; }
 }
 @media (max-width: 640px) {
+  .row:has(> .mini-seg) { flex-wrap: wrap; row-gap: 8px; padding-block: 10px; }
+  .row:has(> .mini-seg) .row-text { flex-basis: 100%; }
   :root { --plug-len: 19px; --boot-len: 10px; --avatar: 42px; --now-pad: 16px; }
   .toolbar-inner { height: auto; grid-template-columns: 1fr auto; grid-template-areas: "brand status" "seg seg"; row-gap: 8px; padding: 8px 16px 10px; }
   .brand { grid-area: brand; }
@@ -864,6 +866,9 @@ main { position: relative; z-index: 1; }
           </div>
         </div>
       </div>
+      <div class="group-head"><h2>Notch</h2></div>
+      <ul class="group list flat" id="notch-prefs"></ul>
+      <p class="group-foot">The notch is a small sign at the edge of your screen. It shows what Claude is doing and how much of the active line is left, and opens for the rest. Drag it to move it.</p>
       <div class="group-head"><h2>Cooldowns</h2></div>
       <form class="group list flat" id="settings-form">
         <label class="row field-row" for="cooldown">
@@ -1402,7 +1407,56 @@ function renderModelChoices(select, choices, value) {
   select.value = value || '';
 }
 
+// The notch's settings: a switch, or a few choices side by side.
+const PARTS = {
+  notch: [
+    { name: 'on', title: 'Show the notch' },
+    { name: 'size', title: 'Look', of: [['icons', 'Icon and ring'], ['thin', 'Thin line']] },
+    { name: 'over', title: 'Over other apps', sub: 'Always hidden in full screen', of: [['shrink', 'Shrink'], ['stay', 'Stay'], ['hide', 'Hide']] },
+    { name: 'edge', title: 'Edge', of: [['top', 'Top'], ['left', 'Left'], ['right', 'Right'], ['bottom', 'Bottom']] },
+    { name: 'open', title: 'Opens on', of: [['hover', 'Hover'], ['click', 'Click']] },
+    { name: 'numbers', title: 'Show numbers' },
+  ],
+};
+
+function renderPart(part) {
+  const list = $(`#${part}-prefs`);
+  const now = S.settings[part];
+  if (!list.childElementCount) {
+    list.innerHTML = PARTS[part].map(({ name, title, sub, of }) => {
+      const id = `${part}-${name}`;
+      const control = of
+        ? `<div class="mini-seg" role="radiogroup" aria-labelledby="${id}" style="--n: ${of.length}"><span class="seg-thumb" aria-hidden="true"></span>${of.map(([value, label]) => `<button type="button" role="radio" data-act="pref-set" data-part="${part}" data-name="${name}" data-value="${value}">${label}</button>`).join('')}</div>`
+        : `<button class="switch" type="button" role="switch" data-act="pref-toggle" data-part="${part}" data-name="${name}" aria-labelledby="${id}"></button>`;
+      return `<li class="row"><span class="row-text"><span class="row-title" id="${id}">${title}</span>${sub ? `<span class="row-why">${sub}</span>` : ''}</span>${control}</li>`;
+    }).join('');
+  }
+  for (const b of $$('[data-act="pref-toggle"]', list)) b.setAttribute('aria-checked', String(now[b.dataset.name]));
+  for (const seg of $$('.mini-seg', list)) {
+    $$('[role="radio"]', seg).forEach((b, i) => {
+      const on = now[b.dataset.name] === b.dataset.value;
+      b.setAttribute('aria-checked', String(on));
+      b.tabIndex = on ? 0 : -1;
+      if (on) seg.style.setProperty('--i', i);
+    });
+  }
+}
+
+async function setPref(part, change) {
+  const before = S.settings[part];
+  S.settings[part] = { ...before, ...change };
+  renderPart(part);
+  try {
+    await api('PATCH', '/api/settings', { [part]: change });
+  } catch (err) {
+    S.settings[part] = before;
+    renderPart(part);
+    throw err;
+  }
+}
+
 function renderSettings() {
+  renderPart('notch');
   for (const [id, value] of [['cooldown', S.settings.cooldownMinutes], ['recheck', S.settings.accountRecheckMinutes]]) {
     const input = document.getElementById(id);
     if (document.activeElement !== input) input.value = value;
@@ -3229,6 +3283,13 @@ const actions = {
   menu: (id, el, ev) => openMenu(el, Boolean(ev && ev.detail === 0)),
   'theme-menu': (id, el, ev) => openThemeMenu(el, Boolean(ev && ev.detail === 0)),
   'theme-set': (id, el) => theme.set(el.dataset.value),
+  'pref-set': (id, el) => setPref(el.dataset.part, { [el.dataset.name]: el.dataset.value }),
+  'pref-toggle': (id, el) => {
+    const { part, name } = el.dataset;
+    const on = !S.settings[part][name];
+    // Turning the notch on again also ends "Hide for an hour".
+    return setPref(part, part === 'notch' && name === 'on' ? { on, hiddenUntil: null } : { [name]: on });
+  },
   'desktop-account-menu': (id, el, ev) => openDesktopAccountMenu(el, Boolean(ev && ev.detail === 0)),
   'desktop-account-set': async (id, el) => {
     await api('PATCH', '/api/settings', { desktopAccount: el.dataset.value });
@@ -3435,13 +3496,14 @@ document.addEventListener('click', async (event) => {
   }
 });
 
-$('#theme-seg').addEventListener('keydown', (e) => {
-  if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
+document.addEventListener('keydown', (e) => {
+  const seg = e.target.closest && e.target.closest('.mini-seg');
+  if (!seg || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
   e.preventDefault();
-  const radios = $$('#theme-seg [role="radio"]');
+  const radios = $$('[role="radio"]', seg);
   const i = radios.findIndex((r) => r.getAttribute('aria-checked') === 'true');
   const next = radios[(i + (e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : -1) + radios.length) % radios.length];
-  theme.set(next.dataset.value);
+  next.click();
   next.focus();
 });
 

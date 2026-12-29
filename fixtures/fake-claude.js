@@ -110,20 +110,23 @@ const hits = (process.env.FAKE_CLAUDE_HIT_LIMIT || '').split(',').filter(Boolean
 const onKeys = Boolean(entry.env.ANTHROPIC_AUTH_TOKEN || settings.apiKeyHelper);
 // FAKE_CLAUDE_FAIL_TURNS: this many sessions in a row have their turn end with
 // FAKE_CLAUDE_FAIL_TEXT, then sit there, as Claude Code does. FAKE_CLAUDE_FAIL_TYPES_MS: the
-// person types something this much later.
+// person types something this much later. FAKE_CLAUDE_FAIL_OFFLINE: the turn ends only once the
+// connection is gone.
 const failFile = process.env.FAKE_CLAUDE_FAIL_FILE;
 const failsLeft = failFile && fs.existsSync(failFile) ? Number(fs.readFileSync(failFile, 'utf8')) : 0;
 if (failsLeft > 0) {
   fs.writeFileSync(failFile, String(failsLeft - 1));
   process.on('SIGTERM', () => process.exit(143));
-  setTimeout(() => {
+  const end = () => {
+    if (process.env.FAKE_CLAUDE_FAIL_OFFLINE && !offline()) return setTimeout(end, 50);
     fire('StopFailure', { error: process.env.FAKE_CLAUDE_FAIL_ERROR || 'server_error', last_assistant_message: process.env.FAKE_CLAUDE_FAIL_TEXT });
     if (process.env.FAKE_CLAUDE_FAIL_TYPES_MS) setTimeout(() => fire('UserPromptSubmit', { prompt: 'never mind' }), Number(process.env.FAKE_CLAUDE_FAIL_TYPES_MS));
     setTimeout(() => {
       record({ kind: 'left alone', account, session: sessionId });
       process.exit(0);
     }, Number(process.env.FAKE_CLAUDE_WAIT_MS || 4000));
-  }, 200);
+  };
+  setTimeout(end, 200);
 } else if (hits.includes(onKeys ? 'keys' : account)) {
   // Keys running out are written as 'keys': the fake API then answers that its 'spent' key is used up.
   if (limitedFile) fs.appendFileSync(limitedFile, `${onKeys ? 'keys' : account}\n`);

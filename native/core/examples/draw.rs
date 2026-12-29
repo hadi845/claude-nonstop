@@ -2,6 +2,7 @@
 //! draw <folder> [scale]. Each picture is written as PAM, which most tools read.
 
 use notch_core::draw::{self, HALO};
+use notch_core::panel;
 use notch_core::model::{example, Edge, Still, STATES};
 use notch_core::raster::{Bitmap, Canvas};
 use std::io::Write;
@@ -43,6 +44,14 @@ fn main() {
             }
             save(dir, &format!("thin-{name}-{}", edge.name()), &draw::thin(state, edge, s.left().0.max(1.0), scale));
         }
+        let shown = panel::panel(&s, true, &|_| true, &clock, scale);
+        let mut top = Canvas::new(panel::W, panel::H, scale, 0.0, 0.0);
+        top.fill(&panel::shape(Edge::Top), notch_core::raster::Color::hex(0));
+        let mut icons = Canvas::new(panel::W, panel::H, scale, 0.0, 0.0);
+        for i in &shown.icons {
+            draw::icon(&mut icons, i.state, i.x, i.y, i.size, None);
+        }
+        save(dir, &format!("panel-{name}"), &flat(flat(top.finish(), shown.bitmap), icons.finish()));
         let mut big = Canvas::new(180.0, 180.0, scale, 0.0, 0.0);
         draw::ring(&mut big, 40.0, 40.0, 100.0, draw::Ring::Now(state), s.left().0, Some(s.left().1));
         draw::icon(&mut big, state, 75.0, 75.0, 30.0, Some(0.2));

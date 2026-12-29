@@ -83,7 +83,7 @@ The pattern differs for every state, so it reads without colour.
 372 × 440, the same black shape with inner radius 24, growing out of the closed notch. Four rows, as drawn:
 
 1. **Now.** 100 px double ring with a 30 px state icon inside. Line name, state word ("At limit" for limit), session and week left with reset times. Under it, "Resets in 1 h 13 min" and a short note: "Will last at this pace", "Nothing used yet", or "Continues by itself" at a limit. An API key shows "Credit, pay as you go" and "Never resets".
-2. **Sessions.** Icon, name, detail, Show. The Show button is orange when that session needs an answer. Two at most, needs first, then newest. With more, the last row says "3 more in the app".
+2. **Sessions.** Icon, name, detail, Show. The Show button is orange when that session needs an answer. Two at most, needs first, then newest. With more, the second row says "3 more in the app".
 3. **Accounts.** Up to five 38 px rings with an icon, short name and percentage or return time. Clicking one uses it. "Next: Studio" on the right. With more than five, show the active, the next, then in order.
 4. **Actions.** Switch for me (on means no pin), when it was last checked with a refresh button, Open app.
 
@@ -91,14 +91,14 @@ Show brings that session's window forward: walk up from the session's process un
 
 Movement is a spring: 0.42 s and damping 0.74 to open, 0.36 s and 0.70 to close, 0.36 s and 1.0 for the thin line. The closed contents fade out in the first fifth, and the panel fades in from 35% to 80%, scaling from 0.9.
 
-It must work with a screen reader and the keyboard: a shortcut opens it, Tab moves, Escape closes. The panel can take focus only when opened by keyboard.
+It must work with a screen reader and the keyboard: Windows + Alt + C opens it, Tab moves, Escape closes. The panel can take focus only when opened by keyboard.
 
 ## Building it on Windows
 
 Use the `windows` crate. Check current Microsoft documentation as you go.
 
 - **Window.** `WS_POPUP` with `WS_EX_NOREDIRECTIONBITMAP`, `WS_EX_TOPMOST`, `WS_EX_TOOLWINDOW` and `WS_EX_NOACTIVATE`. Answer `WM_MOUSEACTIVATE` with `MA_NOACTIVATE`. Per-monitor DPI awareness in the manifest.
-- **Drawing.** `core` draws each layer to a bitmap once. Put them in a Windows.UI.Composition tree (`ICompositorDesktopInterop`), and let its keyframe and spring animations run. They run in the system compositor, so our thread stays asleep. Redraw a bitmap only when its content or the scaling changes.
+- **Drawing.** `core` draws each layer to a bitmap once. DirectComposition shows and moves them, without a graphics device (`DECISIONS.md` 17), 8 steps a second (18). They run in the system compositor, so our thread stays asleep. Redraw a bitmap only when its content or the scaling changes.
 - **Loop.** One thread in `GetMessage`, one blocked reading the gateway's stream that posts a message to the first. Plain `TcpStream` and a small parser, no HTTP crate and no async runtime.
 - **What is under it.** `SetWinEventHook`, out of context, for foreground change, move and size end, minimise start and end. `EVENT_OBJECT_LOCATIONCHANGE` fires constantly across the system, so listen to it only for the foreground window's own process and thread, and move that listener when the foreground changes. Read the window's real bounds with `DwmGetWindowAttribute` and `DWMWA_EXTENDED_FRAME_BOUNDS`.
 - **Full screen.** Compare those bounds with the monitor, not the work area. Ignore the desktop and shell windows.
@@ -114,7 +114,7 @@ Build this first as a small test, and tell me what you found:
 
 1. Keep the thin line able to receive the pointer. It covers only 56 × 8.
 2. On the first pointer move, start the 320 ms one-shot timer.
-3. If a button goes down before it opens, switch the window to `WS_EX_TRANSPARENT` with `WS_EX_LAYERED` at once, send that press on with `SendInput`, and switch back when the pointer has left.
+3. If a button goes down before it opens, hide the window that feels the pointer at once, send a release and then that press on with `SendInput`, and show it again when the pointer has left. (Making it see-through instead takes effect too late: `DECISIONS.md` 20.)
 4. Windows blocks step 3 for apps running as administrator. When one is in front, make the line fully click-through, with no opening on hover.
 
 Test it over a maximised browser (tabs sit right there), a terminal, and an administrator window. If it feels wrong anywhere, use the fallback: fully click-through over apps, opening by keyboard shortcut or widget.

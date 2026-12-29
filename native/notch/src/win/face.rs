@@ -171,6 +171,14 @@ impl Face {
         Ok(())
     }
 
+    /// Out of sight for as long as the panel covers it.
+    pub fn hide(&mut self) {
+        self.stage.hide();
+        if let Some(l) = &mut self.look {
+            l.shown = Shown::Nothing;
+        }
+    }
+
     /// While it's dragged: right under the pointer, without a movement of its own.
     pub fn follow(&self, at: Area) {
         if let Some(l) = &self.look {

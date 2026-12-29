@@ -162,3 +162,31 @@ pub fn snapshot(state: &str, notch: &str) -> String {
         now + 4 * h
     )
 }
+
+/// The notch's window that feels the pointer.
+#[cfg(windows)]
+pub fn touch_window(pid: u32) -> windows::Win32::Foundation::HWND {
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW, GetWindowThreadProcessId};
+    struct Look {
+        pid: u32,
+        found: HWND,
+    }
+    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
+        let look = unsafe { &mut *(l.0 as *mut Look) };
+        let mut pid = 0;
+        let mut class = [0u16; 64];
+        unsafe {
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            let n = GetClassNameW(h, &mut class);
+            if pid == look.pid && String::from_utf16_lossy(&class[..n as usize]) == "claude-nonstop notch" {
+                look.found = h;
+            }
+        }
+        BOOL(1)
+    }
+    let mut look = Look { pid, found: HWND::default() };
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut look as *mut _ as isize)) };
+    look.found
+}

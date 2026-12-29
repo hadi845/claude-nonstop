@@ -86,7 +86,7 @@ test('a service that keeps breaking off never makes a loop', async () => {
 test('offline: waits, marks nothing, moves nowhere, and carries on when the connection is back', async () => {
   await setup({ fails: 1 });
   const text = "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)";
-  const going = run({ FAKE_CLAUDE_FAIL_TEXT: text, FAKE_CLAUDE_WAIT_MS: '15000' });
+  const going = run({ FAKE_CLAUDE_FAIL_OFFLINE: '1', FAKE_CLAUDE_FAIL_TEXT: text, FAKE_CLAUDE_WAIT_MS: '15000' });
   await until(() => sessions().length === 1);
   await goOffline();
   await new Promise((r) => setTimeout(r, 1500));
@@ -102,7 +102,7 @@ test('offline: waits, marks nothing, moves nowhere, and carries on when the conn
 test('offline while the account is said to be at its limit: a failed check is not a limit', async () => {
   await setup({ fails: 1 });
   // Any failure at all, seen while nothing can be reached.
-  const going = run({ FAKE_CLAUDE_FAIL_TEXT: 'API Error: Request rejected (429)', FAKE_CLAUDE_FAIL_ERROR: 'rate_limit', FAKE_CLAUDE_WAIT_MS: '15000' });
+  const going = run({ FAKE_CLAUDE_FAIL_OFFLINE: '1', FAKE_CLAUDE_FAIL_TEXT: 'API Error: Request rejected (429)', FAKE_CLAUDE_FAIL_ERROR: 'rate_limit', FAKE_CLAUDE_WAIT_MS: '15000' });
   await until(() => sessions().length === 1);
   await goOffline();
   await new Promise((r) => setTimeout(r, 1500));
@@ -114,7 +114,7 @@ test('offline while the account is said to be at its limit: a failed check is no
 
 test('you typed something while it waited: it leaves you alone', async () => {
   await setup({ fails: 1 });
-  const going = run({ FAKE_CLAUDE_FAIL_TYPES_MS: '900', FAKE_CLAUDE_WAIT_MS: '3500' });
+  const going = run({ FAKE_CLAUDE_FAIL_OFFLINE: '1', FAKE_CLAUDE_FAIL_TYPES_MS: '900', FAKE_CLAUDE_WAIT_MS: '3500' });
   await until(() => sessions().length === 1);
   await goOffline();
   await new Promise((r) => setTimeout(r, 2500));

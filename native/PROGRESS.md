@@ -26,6 +26,8 @@ At `a64a8bf`, 8 tests failed on this PC, and the suite took 132 s. All fixed, an
 
 - **Step 2**: the closed notch on Windows (`native/core`, `native/notch`, `native/measure`). All states, four edges, thin line, numbers, dragging, shrinking and hiding, dropping down for 5 s, full screen, lock, battery saver, reduced motion, reconnecting. `--demo` shows it without a gateway. Compared with the design at 100% on the screen and at 125% and 150% in drawn pictures.
 
+- **Step 3**: the open panel (`core/src/panel.rs`, `notch/src/win/open.rs`), with real data and working buttons, the right-click menu, Windows + Alt + C, Tab and Escape, screen reader support, and the notch's settings on the Settings page. Compared with the design on all four edges, and in these cases: no accounts, one account, eight lines, an API key active, signed out, long and non-Latin names, no sessions, four sessions, checking, one service down, no gateway.
+
 ### Building the native parts here
 
     source /tmp/rust.sh      (or set these by hand)
@@ -41,10 +43,12 @@ At `a64a8bf`, 8 tests failed on this PC, and the suite took 132 s. All fixed, an
 | Icon moving | 0.29 ms | 0 | 1.2 MB | 30 ms, 10 MB |
 | Thin line | 0.17 ms | 0 | 1.3 MB | 5 ms, 5, 10 MB |
 | No gateway | 0.16 ms | 0 | 1.2 MB | 5 ms, 5, 10 MB |
+| Panel open | | | 2.5 MB | 40 MB |
+| Ten times opened and closed, 15 s later | | | 1.8 MB | 10 MB |
 
 ## Next
 
-- Step 3: the open panel.
+- Step 4: the taskbar widget.
 
 ## Untested
 

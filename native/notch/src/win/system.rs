@@ -84,6 +84,28 @@ pub fn find_font(c: char) -> Option<(Vec<u8>, u32)> {
     files.iter().find_map(|f| std::fs::read(dir.join(f)).ok()).map(|d| (d, 0))
 }
 
+/// Opens an address of ours in the browser.
+pub fn open(url: &str) {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    // Only ever our own page on this computer.
+    if !url.starts_with("http://127.0.0.1:") {
+        return;
+    }
+    let (verb, url) = (wide("open"), wide(url));
+    unsafe { ShellExecuteW(None, PCWSTR(verb.as_ptr()), PCWSTR(url.as_ptr()), None, None, SW_SHOWNORMAL) };
+}
+
+/// What the panel used goes back to Windows, not just to our own heap.
+pub fn give_back_memory() {
+    use windows::Win32::System::Memory::{GetProcessHeap, HeapCompact, HEAP_FLAGS};
+    unsafe {
+        if let Ok(heap) = GetProcessHeap() {
+            HeapCompact(heap, HEAP_FLAGS(0));
+        }
+    }
+}
+
 /// Blocks until a file in this folder is written again, or appears.
 pub fn wait_for(file: &Path, seen: Option<SystemTime>) {
     let now = || std::fs::metadata(file).and_then(|m| m.modified()).ok();

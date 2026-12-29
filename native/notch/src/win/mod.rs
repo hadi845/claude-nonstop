@@ -1,8 +1,11 @@
 //! The notch on Windows: one thread that sleeps in GetMessage, and one that sleeps reading the
 //! gateway's stream.
 
+mod access;
 mod compose;
 mod face;
+mod open;
+mod sessions;
 mod system;
 mod under;
 
@@ -10,9 +13,14 @@ use crate::gateway::{self, News};
 use crate::options::Options;
 use compose::{Composer, PICTURES};
 use face::{Face, Look};
-use notch_core::json::quote;
+use notch_core::draw;
+use notch_core::json::{quote, Json};
 use notch_core::model::{example, Clock, Edge, NotchSettings, Snapshot, State};
+use notch_core::motion;
+use notch_core::panel::{self, Action};
 use notch_core::place::{self, Area, Shown, Situation};
+use open::{Frame, Open};
+use std::collections::HashMap;
 use std::cell::RefCell;
 use system::{Screen, WallClock};
 use windows::core::{w, Result, PCWSTR};
@@ -39,6 +47,13 @@ const CHANGE: usize = 4;
 const SETTLED: usize = 5;
 const NEXT: usize = 6;
 const QUIET: usize = 7;
+const LEAVE: usize = 8;
+const SHUT: usize = 9;
+const CLOCK: usize = 10;
+const SEEN: usize = 11;
+
+/// The shortcut that opens the panel: Windows + Alt + C.
+const SHORTCUT: i32 = 1;
 
 /// What happened, to be dealt with once Windows has finished telling it. A window procedure
 /// can be called in the middle of our own calls, so it only takes notes.
@@ -53,6 +68,13 @@ enum Event {
     Menu(i32, i32),
     PressRight,
     LostCapture,
+    Key(u32, bool),
+    /// The shortcut was pressed.
+    Shortcut,
+    /// Another window has the keyboard now.
+    Unfocused,
+    /// A screen reader used an element.
+    Use(usize),
     Timer(usize),
     Screen,
     Wishes,
@@ -130,6 +152,19 @@ extern "system" fn touch_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
                 note(Event::Saver(s.Data[0] != 0));
             }
         }
+        WM_KEYDOWN => {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
+            note(Event::Key(w.0 as u32, unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0));
+        }
+        WM_HOTKEY => note(Event::Shortcut),
+        WM_ACTIVATE if w.0 as u32 & 0xFFFF == WA_INACTIVE => note(Event::Unfocused),
+        access::USE => note(Event::Use(w.0)),
+        WM_GETOBJECT => {
+            if let Some(answer) = access::answer(h, w, l) {
+                return answer;
+            }
+            return unsafe { DefWindowProcW(h, m, w, l) };
+        }
         WM_CLOSE => note(Event::Quit),
         WM_DESTROY => {}
         _ => return unsafe { DefWindowProcW(h, m, w, l) },
@@ -163,6 +198,17 @@ struct App {
     /// Where the button went down, and whether it has moved since.
     press: Option<(i32, i32)>,
     tracking: bool,
+    /// The open panel, while there is one.
+    panel: Option<Open>,
+    /// It was opened by the keyboard: which element has it, and which window had it before.
+    keyboard: Option<Option<usize>>,
+    before: HWND,
+    /// Which element the pointer is on.
+    under_pointer: Option<usize>,
+    /// The windows of the sessions, found when the panel opened.
+    windows: HashMap<String, HWND>,
+    /// The session whose permission prompt is in front of the person.
+    looking_at: Option<String>,
     /// The pointer is let through to the window beneath until it has left.
     through: bool,
     demo_step: usize,
@@ -204,6 +250,12 @@ impl App {
             rest: None,
             press: None,
             tracking: false,
+            panel: None,
+            keyboard: None,
+            before: HWND::default(),
+            under_pointer: None,
+            windows: HashMap::new(),
+            looking_at: None,
             through: false,
             demo_step: 0,
             options,
@@ -255,7 +307,27 @@ impl App {
             self.no_timer(DROP);
         }
         self.wait_for_changes();
+        self.redraw_panel();
         self.look();
+        self.watch_permission();
+    }
+
+    /// Claude Code doesn't say when a permission prompt is answered. If its terminal has been in
+    /// front for five seconds, it was, or the person is on it: the gateway is told.
+    fn watch_permission(&mut self) {
+        let waiting = self.snapshot.sessions.iter().find(|s| s.state == State::Needs && s.pid.is_some());
+        let front = waiting.filter(|s| {
+            let front = unsafe { GetForegroundWindow() };
+            !front.is_invalid() && s.pid.and_then(sessions::find) == Some(front)
+        });
+        let id = front.map(|s| s.id.clone());
+        if id != self.looking_at {
+            match id {
+                Some(_) => self.timer(SEEN, 5000),
+                None => self.no_timer(SEEN),
+            }
+            self.looking_at = id;
+        }
     }
 
     /// One timer for the next moment something on the closed notch changes by itself: usage
@@ -310,10 +382,29 @@ impl App {
             icons: self.icons_place(),
             thin: self.thin_place(),
         };
-        self.place = if shown == Shown::Thin { look.thin } else { look.icons };
+        self.place = match shown {
+            Shown::Open => self.panel_place(),
+            Shown::Thin => look.thin,
+            _ => look.icons,
+        };
         let changed = shown != self.shown;
+        let gently = gently && !self.still;
+        let target = self.place;
+        if shown == Shown::Open && self.panel.is_none() {
+            // Under the panel the closed notch stays as it is until the panel covers it.
+            let closed = draw::closed(look.state, look.edge, (look.left.0 as f32, look.left.1 as f32), look.number.as_deref(), look.scale);
+            self.open_panel(closed, gently);
+        } else if self.shown == Shown::Open && shown != Shown::Open {
+            // What comes back is there already, behind the panel that shrinks into it.
+            let _ = self.face.show(look, false);
+            if let Some(p) = &self.panel {
+                let ms = p.play(false, motion::CLOSE, target).unwrap_or(0);
+                self.timer(SHUT, if gently { ms } else { 10 });
+            }
+        } else if shown != Shown::Open {
+            let _ = self.face.show(look, gently && self.panel.is_none());
+        }
         self.shown = shown;
-        let _ = self.face.show(look, gently && !self.still);
         self.touchable();
         if changed {
             // When the movement is over, what isn't shown any more is let go.
@@ -330,7 +421,9 @@ impl App {
                 let _ = ShowWindow(self.touch, SW_HIDE);
                 return;
             }
-            let p = self.place;
+            // The open panel has a margin: leaving it by a hair doesn't close it.
+            let m = if self.shown == Shown::Open { (6.0 * self.scale()).round() } else { 0.0 };
+            let p = Area::new(self.place.x - m, self.place.y - m, self.place.w + 2.0 * m, self.place.h + 2.0 * m);
             let _ = SetWindowPos(self.touch, Some(HWND_TOPMOST), p.x as i32, p.y as i32, p.w as i32, p.h as i32, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
         }
     }
@@ -353,7 +446,12 @@ impl App {
             }
             return;
         }
-        if self.set.click_to_open || self.sit.open {
+        if self.sit.open {
+            self.no_timer(LEAVE);
+            self.point_at(x, y);
+            return;
+        }
+        if self.set.click_to_open {
             return;
         }
         // It opens once the pointer rests on it, so passing over it does nothing.
@@ -383,7 +481,9 @@ impl App {
             return;
         }
         self.press = Some((x, y));
-        unsafe { SetCapture(self.touch) };
+        if !self.sit.open {
+            unsafe { SetCapture(self.touch) };
+        }
     }
 
     fn pass_on(&mut self, down: windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS, up: windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS) {
@@ -406,10 +506,19 @@ impl App {
     }
 
     fn released(&mut self, x: i32, y: i32) {
-        let Some(_) = self.press.take() else { return };
+        let Some(from) = self.press.take() else { return };
+        if self.sit.open {
+            // Pressed and released on the same element: used.
+            let at = self.panel.as_ref().and_then(|p| Some((p.element_at(from.0, from.1)?, p.element_at(x, y)?)));
+            if let Some((a, b)) = at.filter(|(a, b)| a == b) {
+                let _ = b;
+                self.use_element(a);
+            }
+            return;
+        }
         let _ = unsafe { ReleaseCapture() };
         if !self.sit.dragging {
-            return self.open();
+            return self.open(false);
         }
         self.sit.dragging = false;
         let (edge, at) = place::nearest(self.screen.free, x as f32, y as f32);
@@ -437,9 +546,241 @@ impl App {
         });
     }
 
-    fn open(&mut self) {
-        // The panel comes with step 3.
+    // -------------------------------------------------------------- the panel
+
+    fn panel_place(&self) -> Area {
+        let k = self.scale();
+        place::spot(self.screen.free, self.set.edge, self.set.at, place::closed_px(&self.set, false, k), ((panel::W * k).round(), (panel::H * k).round()))
+    }
+
+    fn open(&mut self, by_keyboard: bool) {
         self.rest = None;
+        self.no_timer(REST);
+        if self.sit.open || self.sit.full_screen || self.sit.away {
+            return;
+        }
+        self.windows = self.snapshot.sessions.iter().filter_map(|s| Some((s.id.clone(), sessions::find(s.pid?)?))).collect();
+        self.sit.open = true;
+        self.keyboard = by_keyboard.then_some(None);
+        self.under_pointer = None;
+        self.update(true);
+        if by_keyboard {
+            // Only now may it take the keyboard, because the person asked for it with the keyboard.
+            unsafe {
+                self.before = GetForegroundWindow();
+                let _ = SetForegroundWindow(self.touch);
+            }
+            self.focus_next(1);
+        }
+    }
+
+    fn close(&mut self) {
+        if !self.sit.open {
+            return;
+        }
+        self.sit.open = false;
+        self.no_timer(LEAVE);
+        self.no_timer(CLOCK);
+        if self.keyboard.take().is_some() {
+            let front = unsafe { GetForegroundWindow() };
+            if front == self.touch && !self.before.is_invalid() {
+                let _ = unsafe { SetForegroundWindow(self.before) };
+            }
+        }
+        self.look();
+    }
+
+    fn page(&self) -> panel::Panel {
+        let demo = self.options.demo.is_some();
+        panel::panel(&self.snapshot, self.connected, &|s| demo || self.windows.contains_key(&s.id), &self.clock, self.scale())
+    }
+
+    fn open_panel(&mut self, closed: notch_core::raster::Bitmap, gently: bool) {
+        self.no_timer(SHUT);
+        let frame = Frame { edge: self.set.edge, scale: self.scale(), closed: if self.shown == Shown::Thin { self.thin_place() } else { self.icons_place() }, open: self.panel_place(), gently };
+        match Open::new(&self.composer, frame, self.page(), &closed, !(self.still || self.saver)) {
+            Ok(p) => {
+                let ms = p.play(true, motion::OPEN, Area::default()).unwrap_or(0);
+                self.panel = Some(p);
+                self.timer(SETTLED, ms.max(50));
+                self.tell_screen_readers();
+                self.next_minute();
+            }
+            Err(e) => {
+                crate::log(&format!("couldn't open the panel: {e}"));
+                self.sit.open = false;
+            }
+        }
+    }
+
+    /// "Resets in 1 h 13 min" is right for a minute. While somebody can see it, it's kept so.
+    fn next_minute(&self) {
+        self.timer(CLOCK, (60_000 - self.clock.now().rem_euclid(60_000) + 30) as u32);
+    }
+
+    fn redraw_panel(&mut self) {
+        if self.panel.is_none() || !self.sit.open {
+            return;
+        }
+        let page = self.page();
+        let moving = !(self.still || self.saver);
+        if let Some(p) = &mut self.panel {
+            let _ = p.update(page, moving);
+        }
+        self.tell_screen_readers();
+    }
+
+    fn tell_screen_readers(&self) {
+        if let Some(p) = &self.panel {
+            let a = p.area();
+            access::set(access::Shown { elements: p.elements.clone(), x: a.x, y: a.y, scale: p.scale(), focus: self.keyboard.flatten() });
+        }
+    }
+
+    fn point_at(&mut self, x: i32, y: i32) {
+        let at = self.panel.as_ref().and_then(|p| p.element_at(x, y));
+        if at != self.under_pointer {
+            self.under_pointer = at;
+            self.mark();
+        }
+    }
+
+    /// The light on what the pointer is on, or the frame around what the keyboard is on.
+    fn mark(&mut self) {
+        let focus = self.keyboard.flatten();
+        let Some(p) = &mut self.panel else { return };
+        let which = self.under_pointer.map(|i| (i, false)).or(focus.map(|i| (i, true)));
+        let e = which.and_then(|(i, f)| Some((p.elements.get(i)?.clone(), f)));
+        let _ = p.mark(e.as_ref().map(|(e, f)| (e, *f)));
+        unsafe {
+            let hand = LoadCursorW(None, if self.under_pointer.is_some() { IDC_HAND } else { IDC_ARROW });
+            SetCursor(hand.ok());
+        }
+    }
+
+    fn focus_next(&mut self, step: i32) {
+        let Some(p) = &self.panel else { return };
+        let usable: Vec<usize> = p.elements.iter().enumerate().filter(|(_, e)| e.action.is_some()).map(|(i, _)| i).collect();
+        if usable.is_empty() {
+            return;
+        }
+        let n = usable.len() as i32;
+        let now = self.keyboard.flatten().and_then(|f| usable.iter().position(|u| *u == f));
+        let next = match now {
+            Some(i) => (i as i32 + step).rem_euclid(n),
+            None => if step > 0 { 0 } else { n - 1 },
+        };
+        let i = usable[next as usize];
+        self.keyboard = Some(Some(i));
+        self.under_pointer = None;
+        self.mark();
+        access::focused(self.touch, i);
+    }
+
+    fn key(&mut self, key: u32, shift: bool) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::*;
+        match VIRTUAL_KEY(key as u16) {
+            VK_ESCAPE => self.close(),
+            VK_TAB => self.focus_next(if shift { -1 } else { 1 }),
+            VK_RIGHT | VK_DOWN => self.focus_next(1),
+            VK_LEFT | VK_UP => self.focus_next(-1),
+            VK_RETURN | VK_SPACE => {
+                if let Some(i) = self.keyboard.flatten() {
+                    self.use_element(i);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn use_element(&mut self, i: usize) {
+        let Some(action) = self.panel.as_ref().and_then(|p| p.elements.get(i)?.action.clone()) else { return };
+        match action {
+            Action::Show(id) => {
+                if let Some(h) = self.windows.get(&id) {
+                    sessions::show(*h);
+                    self.before = HWND::default();
+                    self.close();
+                }
+            }
+            Action::Use(id) => self.pin(&id),
+            Action::Automatic(true) => self.ask("DELETE", "/api/pin", String::new()),
+            Action::Automatic(false) => {
+                if let Some(id) = self.snapshot.line.clone() {
+                    self.pin(&id);
+                }
+            }
+            Action::Check => self.ask("POST", "/api/checks", "{}".into()),
+            Action::OpenApp => {
+                self.open_app();
+                self.before = HWND::default();
+                self.close();
+            }
+            Action::Start => start_gateway(),
+        }
+    }
+
+    fn pin(&self, line: &str) {
+        if let Some((kind, id)) = line.split_once(':') {
+            self.ask("PUT", "/api/pin", format!("{{\"type\":{},\"id\":{}}}", quote(kind), quote(id)));
+        }
+    }
+
+    /// Opens the page with a link that works once: the token itself never leaves this program.
+    fn open_app(&self) {
+        if self.options.demo.is_some() {
+            return;
+        }
+        let _ = std::thread::Builder::new().stack_size(192 * 1024).spawn(|| {
+            let link = gateway::address().and_then(|a| a.request("POST", "/api/app-link", "{}").ok()).filter(|(status, _)| *status == 200);
+            if let Some(url) = link.and_then(|(_, body)| Json::parse(&body)?.get("url").text().map(str::to_string)) {
+                system::open(&url);
+            }
+        });
+    }
+
+    fn menu(&mut self, x: i32, y: i32) {
+        let items: [(&str, bool, String); 10] = [
+            ("Icon and ring", !self.set.thin, r#""size":"icons""#.into()),
+            ("Thin line", self.set.thin, r#""size":"thin""#.into()),
+            ("Show numbers", self.set.numbers, format!("\"numbers\":{}", !self.set.numbers)),
+            ("", false, String::new()),
+            ("Top edge", self.set.edge == Edge::Top, r#""edge":"top","at":0.5"#.into()),
+            ("Left edge", self.set.edge == Edge::Left, r#""edge":"left","at":0.5"#.into()),
+            ("Right edge", self.set.edge == Edge::Right, r#""edge":"right","at":0.5"#.into()),
+            ("Bottom edge", self.set.edge == Edge::Bottom, r#""edge":"bottom","at":0.5"#.into()),
+            ("", false, String::new()),
+            ("Hide for an hour", false, format!("\"hiddenUntil\":{}", self.clock.now() + 3_600_000)),
+        ];
+        let picked = unsafe {
+            let Ok(menu) = CreatePopupMenu() else { return };
+            for (i, (text, on, _)) in items.iter().enumerate() {
+                let t = system::wide(text);
+                let kind = if text.is_empty() { MF_SEPARATOR } else if *on { MF_STRING | MF_CHECKED } else { MF_STRING };
+                let _ = AppendMenuW(menu, kind, i + 1, PCWSTR(t.as_ptr()));
+            }
+            let open = system::wide("Open app");
+            let _ = InsertMenuW(menu, 0, MF_BYPOSITION | MF_STRING, 100, PCWSTR(open.as_ptr()));
+            let _ = InsertMenuW(menu, 1, MF_BYPOSITION | MF_SEPARATOR, 0, None);
+            // A menu closes by itself only when its window is in front. It goes back afterwards.
+            let before = GetForegroundWindow();
+            let _ = SetForegroundWindow(self.touch);
+            let picked = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, x, y, None, self.touch, None).0;
+            let _ = DestroyMenu(menu);
+            if GetForegroundWindow() == self.touch {
+                let _ = SetForegroundWindow(before);
+            }
+            picked
+        };
+        match picked {
+            0 => {}
+            100 => self.open_app(),
+            n => {
+                if let Some((_, _, body)) = items.get(n as usize - 1) {
+                    self.save(&format!("{{\"notch\":{{{body}}}}}"));
+                }
+            }
+        }
     }
 
     // -------------------------------------------------------------- everything that happens
@@ -455,6 +796,7 @@ impl App {
             }
             Event::News(None) => {
                 self.connected = false;
+                self.redraw_panel();
                 self.update(true);
             }
             Event::Under(only_moved) => {
@@ -464,6 +806,9 @@ impl App {
                 if !only_moved || front != self.front {
                     self.front = front;
                     self.look();
+                    if !only_moved {
+                        self.watch_permission();
+                    }
                 }
             }
             Event::Move(x, y) => self.moved(x, y),
@@ -471,6 +816,11 @@ impl App {
                 self.tracking = false;
                 self.rest = None;
                 self.no_timer(REST);
+                if self.sit.open && self.keyboard.is_none() {
+                    self.under_pointer = None;
+                    self.mark();
+                    self.timer(LEAVE, 260);
+                }
             }
             Event::Press(x, y) => self.pressed(x, y),
             Event::Release(x, y) => self.released(x, y),
@@ -479,7 +829,26 @@ impl App {
                     self.pass_on(MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP);
                 }
             }
-            Event::Menu(..) => {}
+            Event::Menu(x, y) => {
+                if !self.sit.open && !self.through {
+                    self.menu(x, y);
+                }
+            }
+            Event::Key(key, shift) => self.key(key, shift),
+            Event::Shortcut => {
+                if self.sit.open {
+                    self.close();
+                } else {
+                    self.open(true);
+                }
+            }
+            Event::Unfocused => {
+                if self.keyboard.is_some() {
+                    self.before = HWND::default();
+                    self.close();
+                }
+            }
+            Event::Use(i) => self.use_element(i),
             Event::LostCapture => {
                 if self.press.take().is_some() && self.sit.dragging {
                     self.sit.dragging = false;
@@ -490,7 +859,7 @@ impl App {
             }
             Event::Timer(REST) => {
                 if self.rest.take().is_some() {
-                    self.open();
+                    self.open(false);
                 }
             }
             Event::Timer(DROP) => {
@@ -503,7 +872,36 @@ impl App {
                 self.look();
                 self.ask("POST", "/api/network", "{}".into());
             }
-            Event::Timer(SETTLED) => self.face.tidy(),
+            Event::Timer(SETTLED) => {
+                if self.sit.open {
+                    // The panel covers the closed notch now, whose light and movement can rest.
+                    self.face.hide();
+                    if let Some(p) = &self.panel {
+                        p.rest();
+                    }
+                }
+                self.face.tidy();
+            }
+            Event::Timer(SHUT) => {
+                if !self.sit.open {
+                    self.panel = None;
+                    self.windows = HashMap::new();
+                    access::set(access::Shown::default());
+                    system::give_back_memory();
+                }
+            }
+            Event::Timer(LEAVE) => self.close(),
+            Event::Timer(CLOCK) => {
+                self.redraw_panel();
+                if self.sit.open {
+                    self.next_minute();
+                }
+            }
+            Event::Timer(SEEN) => {
+                if let Some(id) = self.looking_at.take() {
+                    self.ask("POST", "/api/answered", format!("{{\"session\":{}}}", quote(&id)));
+                }
+            }
             Event::Timer(NEXT) => {
                 self.demo_step += 1;
                 self.demo();
@@ -546,6 +944,16 @@ impl App {
             Event::Timer(_) => {}
         }
         true
+    }
+}
+
+/// Starts the gateway with claude-nonstop's own command, when nothing answers.
+fn start_gateway() {
+    use std::os::windows::process::CommandExt;
+    const NO_WINDOW: u32 = 0x0800_0000;
+    let command = gateway::home().join("bin").join("claude-nonstop.cmd");
+    if let Err(e) = std::process::Command::new(command).args(["serve", "--background"]).creation_flags(NO_WINDOW).spawn() {
+        crate::log(&format!("couldn't start the gateway: {e}"));
     }
 }
 
@@ -610,7 +1018,15 @@ unsafe fn start(options: Options) -> Result<()> {
                 );
             });
         }
+        {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, MOD_ALT, MOD_NOREPEAT, MOD_WIN};
+            // Another program may have it already. Then there's the pointer.
+            let _ = RegisterHotKey(Some(touch), SHORTCUT, MOD_WIN | MOD_ALT | MOD_NOREPEAT, 'C' as u32);
+        }
         app.look();
+        if app.options.open {
+            app.open(false);
+        }
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&m);

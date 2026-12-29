@@ -44,3 +44,12 @@ Made without asking, as `native/BRIEF.md` says. Newest last.
 21. **No connection has its own look:** the three dots, grey and still, grey rings, and a thin line in three equal parts. The design has five states; this sixth one follows its rule that every state differs in shape, not only in colour.
 22. **Our own rasteriser** (exact coverage, about 300 lines) instead of a graphics crate. The only library in `core` reads the font.
 23. **Rust with the `gnullvm` target on this PC.** Microsoft's build tools need an administrator, and PATH may not be changed. Everything is in `%LOCALAPPDATA%\claude-nonstop-build` and can be deleted. CI builds with Microsoft's tools.
+
+## Step 3
+
+24. **The shortcut is Windows + Alt + C.** The spec asks for one and names none. If another program has it, the notch goes on without it.
+25. **The right-click menu is Windows' own.** The design doesn't draw one. A native menu brings its own keyboard, screen reader and light or dark look, at no cost while it's closed.
+26. **With more than two sessions, the panel shows one session and "2 more in the app".** The design has room for two rows, and the note needs one of them. A session that needs an answer always comes first, so it's never the one that's left out.
+27. **Screen reader support starts with the first question.** Windows' accessibility parts take about 1 MB, so they're loaded when a screen reader asks and not before.
+28. **The notes under the ring are worked out, not guessed.** "Will last at this pace" compares what's used with how much of the window has passed. When it won't last, it says until when: "Lasts until about 4:10 PM". With less than a tenth of the window gone there is no pace yet, so nothing is said.
+29. **While the panel is open, one timer runs each minute** so that "Resets in 1 h 13 min" stays right. It's a one-shot timer, set again only while the panel is open. Closed, there is none.

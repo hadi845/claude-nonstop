@@ -8,6 +8,7 @@ pub mod draw;
 pub mod json;
 pub mod model;
 pub mod motion;
+pub mod panel;
 pub mod place;
 
 

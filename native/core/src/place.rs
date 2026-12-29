@@ -29,7 +29,7 @@ impl Area {
 }
 
 /// The open panel's size, in units.
-pub const PANEL: (f32, f32) = (372.0, 440.0);
+pub const PANEL: (f32, f32) = (crate::panel::W, crate::panel::H);
 
 /// Where something of this size stands on its edge: `at` (0 to 1) is where the closed notch's
 /// middle lies along it. Larger things keep to that middle as far as the screen allows.

@@ -407,16 +407,24 @@ pub struct Canvas {
     pub scale: f32,
     px: Vec<[f32; 4]>,
     base: Turn,
+    /// The part that was painted on: left, top, right, bottom. Blurring and laying over look
+    /// only there.
+    used: (usize, usize, usize, usize),
+    /// An empty layer, kept for the next blur: making one anew each time is slow for a panel.
+    spare: Vec<[f32; 4]>,
 }
+
+const NOTHING: (usize, usize, usize, usize) = (usize::MAX, usize::MAX, 0, 0);
 
 impl Canvas {
     /// A canvas for this many units, at the screen's scale. (ox, oy) is where its corner lies.
     pub fn new(w: f32, h: f32, scale: f32, ox: f32, oy: f32) -> Canvas {
         let (pw, ph) = ((w * scale).round().max(1.0) as usize, (h * scale).round().max(1.0) as usize);
-        Canvas { w: pw, h: ph, scale, px: vec![[0.0; 4]; pw * ph], base: Turn::at(-ox, -oy).then(Turn::scale(scale)) }
+        Canvas { w: pw, h: ph, scale, px: vec![[0.0; 4]; pw * ph], base: Turn::at(-ox, -oy).then(Turn::scale(scale)), used: NOTHING, spare: Vec::new() }
     }
-    fn alike(&self) -> Canvas {
-        Canvas { w: self.w, h: self.h, scale: self.scale, px: vec![[0.0; 4]; self.w * self.h], base: self.base }
+    fn layer(&mut self) -> Canvas {
+        let px = if self.spare.is_empty() { vec![[0.0; 4]; self.w * self.h] } else { std::mem::take(&mut self.spare) };
+        Canvas { w: self.w, h: self.h, scale: self.scale, px, base: self.base, used: NOTHING, spare: Vec::new() }
     }
     pub fn fill(&mut self, path: &Path, color: Color) {
         self.fill_with(path, |_, _| color);
@@ -424,6 +432,7 @@ impl Canvas {
     /// Fills with a colour for each place, in units.
     pub fn fill_with(&mut self, path: &Path, color: impl Fn(f32, f32) -> Color) {
         let Some(c) = cover(&path.turned(self.base), self.w, self.h) else { return };
+        self.uses((c.x, c.y, c.x + c.w, c.y + c.h));
         for y in 0..c.h {
             for x in 0..c.w {
                 let cov = c.a[y * (c.w + 2) + x];
@@ -440,15 +449,33 @@ impl Canvas {
     }
     /// Draws something blurred, `blur` units wide (CSS's blur()), at this opacity.
     pub fn blurred(&mut self, blur: f32, opacity: f32, paint: impl FnOnce(&mut Canvas)) {
-        let mut layer = self.alike();
+        let mut layer = self.layer();
         paint(&mut layer);
         layer.soften(blur * self.scale);
         self.over(&layer, opacity);
+        // Wiped where it was used, and put away.
+        let (l, t, r, b) = layer.used;
+        for y in t..b {
+            layer.px[y * layer.w + l..y * layer.w + r].fill([0.0; 4]);
+        }
+        self.spare = layer.px;
+    }
+    fn uses(&mut self, r: (usize, usize, usize, usize)) {
+        let u = &mut self.used;
+        *u = (u.0.min(r.0), u.1.min(r.1), u.2.max(r.2), u.3.max(r.3));
     }
     pub fn over(&mut self, other: &Canvas, opacity: f32) {
-        for (d, s) in self.px.iter_mut().zip(&other.px) {
-            if s[3] > 0.0 {
-                blend(d, [s[0] * opacity, s[1] * opacity, s[2] * opacity, s[3] * opacity]);
+        let (l, t, r, b) = other.used;
+        if l >= r || t >= b {
+            return;
+        }
+        self.uses(other.used);
+        for y in t..b {
+            let row = y * self.w;
+            for (d, s) in self.px[row + l..row + r].iter_mut().zip(&other.px[row + l..row + r]) {
+                if s[3] > 0.0 {
+                    blend(d, [s[0] * opacity, s[1] * opacity, s[2] * opacity, s[3] * opacity]);
+                }
             }
         }
     }
@@ -464,9 +491,11 @@ impl Canvas {
             }
         }
     }
-    /// A true Gaussian, one direction after the other.
+    /// A Gaussian, one direction after the other: a true one when it's narrow, and three running
+    /// averages, which nobody can tell from it, when it's wide. Those cost the same at any width.
     fn soften(&mut self, sigma: f32) {
-        if sigma < 0.1 {
+        let (left, top, right, bottom) = self.used;
+        if sigma < 0.1 || left >= right || top >= bottom {
             return;
         }
         let r = (sigma * 3.0).ceil() as usize;
@@ -474,7 +503,35 @@ impl Canvas {
         let sum = k[0] + 2.0 * k[1..].iter().sum::<f32>();
         let k: Vec<f32> = k.iter().map(|v| v / sum).collect();
         let (w, h) = (self.w, self.h);
+        let (x0, y0, x1, y1) = (left.saturating_sub(r), top.saturating_sub(r), (right + r).min(w), (bottom + r).min(h));
+        self.used = (x0, y0, x1, y1);
         let mut line = vec![[0.0f32; 4]; w.max(h)];
+        if sigma > 3.0 {
+            let boxes = boxes(sigma);
+            let mut other = line.clone();
+            let mut pass = |px: &mut [[f32; 4]], start: usize, step: usize, n: usize| {
+                for (i, l) in line[..n].iter_mut().enumerate() {
+                    *l = px[start + i * step];
+                }
+                if line[..n].iter().all(|p| p[3] == 0.0) {
+                    return;
+                }
+                for r in boxes {
+                    average(&line[..n], &mut other[..n], r);
+                    std::mem::swap(&mut line, &mut other);
+                }
+                for (i, l) in line[..n].iter().enumerate() {
+                    px[start + i * step] = *l;
+                }
+            };
+            for y in top..bottom {
+                pass(&mut self.px, y * w + x0, 1, x1 - x0);
+            }
+            for x in x0..x1 {
+                pass(&mut self.px, y0 * w + x, w, y1 - y0);
+            }
+            return;
+        }
         let mut pass = |px: &mut [[f32; 4]], start: usize, step: usize, n: usize| {
             for (i, l) in line[..n].iter_mut().enumerate() {
                 *l = px[start + i * step];
@@ -499,17 +556,57 @@ impl Canvas {
                 px[start + i * step] = out;
             }
         };
-        for y in 0..h {
-            pass(&mut self.px, y * w, 1, w);
+        for y in top..bottom {
+            pass(&mut self.px, y * w + x0, 1, x1 - x0);
         }
-        for x in 0..w {
-            pass(&mut self.px, x, w, h);
+        for x in x0..x1 {
+            pass(&mut self.px, y0 * w + x, w, y1 - y0);
         }
     }
     pub fn finish(self) -> Bitmap {
         let to = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
         let px = self.px.iter().map(|p| to(p[3]) << 24 | to(p[0]) << 16 | to(p[1]) << 8 | to(p[2])).collect();
         Bitmap { w: self.w, h: self.h, px }
+    }
+}
+
+/// Half widths of three averages that together spread like a Gaussian this wide.
+fn boxes(sigma: f32) -> [usize; 3] {
+    let v = 12.0 * sigma * sigma;
+    let mut low = (v / 3.0 + 1.0).sqrt().floor() as i32;
+    if low % 2 == 0 {
+        low -= 1;
+    }
+    let l = low as f32;
+    let small = ((v - 3.0 * l * l - 12.0 * l - 9.0) / (-4.0 * l - 4.0)).round() as i32;
+    [0, 1, 2].map(|i| ((if i < small { low } else { low + 2 }) as usize - 1) / 2)
+}
+
+/// Each value becomes the average of those up to `r` away. Beyond the ends there's nothing.
+fn average(from: &[[f32; 4]], to: &mut [[f32; 4]], r: usize) {
+    let k = 1.0 / (2 * r + 1) as f32;
+    let n = from.len();
+    // In double precision, so the sum doesn't drift along a long line.
+    let mut sum = [0.0f64; 4];
+    for p in &from[..r.min(n)] {
+        for c in 0..4 {
+            sum[c] += p[c] as f64;
+        }
+    }
+    for i in 0..n {
+        if i + r < n {
+            for c in 0..4 {
+                sum[c] += from[i + r][c] as f64;
+            }
+        }
+        if i > r {
+            for c in 0..4 {
+                sum[c] -= from[i - r - 1][c] as f64;
+            }
+        }
+        for c in 0..4 {
+            to[i][c] = (sum[c] as f32 * k).max(0.0);
+        }
     }
 }
 
@@ -570,6 +667,21 @@ mod tests {
         c.blurred(3.0, 1.0, |c| c.fill(&p, Color::hex(0xffffff)));
         let sum: f32 = c.px.iter().map(|p| p[3]).sum();
         assert!((sum - 100.0).abs() < 1.0, "{sum}");
+    }
+
+    #[test]
+    fn the_quick_blur_looks_like_the_true_one() {
+        let at = |sigma: f32, x: usize| {
+            let mut c = Canvas::new(120.0, 21.0, 1.0, 0.0, 0.0);
+            let mut p = Path::new();
+            p.round_rect(0.0, -200.0, 60.0, 400.0, 0.0);
+            c.blurred(sigma, 1.0, |c| c.fill(&p, Color::hex(0xffffff)));
+            c.px[10 * 120 + x][3] / c.px[10 * 120 + 30][3]
+        };
+        // An edge blurred by a Gaussian is half as bright at the edge, 16% one width beyond it.
+        assert!((at(8.0, 60) - 0.475).abs() < 0.03, "{}", at(8.0, 60));
+        assert!((at(8.0, 68) - 0.16).abs() < 0.03, "{}", at(8.0, 68));
+        assert!((at(8.0, 76) - 0.025).abs() < 0.02, "{}", at(8.0, 76));
     }
 
     #[test]

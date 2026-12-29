@@ -84,3 +84,38 @@ fn run(pids: &[u32], limits: &[&Limit], seconds: f64, slack: f64) -> Vec<String>
     }
     broken
 }
+
+/// The panel may use more, but only while it's open: 40 MB, and back within 15 seconds.
+#[cfg(windows)]
+#[test]
+fn the_panel_gives_its_memory_back() {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP};
+    if cfg!(debug_assertions) {
+        return;
+    }
+    let slack = if std::env::var_os("CI").is_some() { 2.0 } else { 1.0 };
+    let g = Gateway::start(&snapshot("working", ""));
+    let n = Notch::start(Some(&g));
+    std::thread::sleep(Duration::from_secs(1));
+    let t = touch_window(n.id());
+    let tell = |m: u32, w: usize, at: isize| unsafe {
+        SendMessageW(t, m, Some(WPARAM(w)), Some(LPARAM(at)));
+    };
+    let memory = || measure::look(n.id()).unwrap().private_mb;
+    let before = memory();
+    let mut most: f64 = 0.0;
+    for _ in 0..10 {
+        tell(WM_LBUTTONDOWN, 0, 14 << 16 | 36);
+        tell(WM_LBUTTONUP, 0, 14 << 16 | 36);
+        std::thread::sleep(Duration::from_millis(900));
+        most = most.max(memory());
+        tell(WM_KEYDOWN, 27, 0);
+        std::thread::sleep(Duration::from_millis(700));
+    }
+    std::thread::sleep(Duration::from_secs(3));
+    let after = memory();
+    println!("\npanel: {before:.2} MB before, {most:.2} MB open, {after:.2} MB after closing it ten times   limits 40 and {MEMORY} MB");
+    assert!(most <= 40.0 * slack && most > before, "{most:.1} MB while open");
+    assert!(after <= MEMORY * slack, "{after:.1} MB after closing");
+}
