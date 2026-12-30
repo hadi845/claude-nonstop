@@ -812,7 +812,7 @@ async function uninstall(args = []) {
   const appDir = path.join(paths.HOME, 'app');
   // The Node.js the installer brought. It's running this very command.
   const runtime = path.join(paths.HOME, 'runtime');
-  if (paths.APP_SCRIPT.startsWith(appDir + path.sep)) {
+  if (paths.installed()) {
     if (process.platform === 'win32') {
       const binDir = path.join(paths.HOME, 'bin');
       try {

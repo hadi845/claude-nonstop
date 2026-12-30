@@ -64,7 +64,7 @@ const APP_DIR = path.join(paths.HOME, 'app');
 const APP_FILES = ['bin', 'src', 'package.json', 'README.md', 'LICENSE'];
 const releasesUrl = () => process.env.CLAUDE_NONSTOP_RELEASES_URL || `https://api.github.com/repos/${REPO}/releases/latest`;
 
-const managedInstall = () => paths.APP_SCRIPT.startsWith(APP_DIR + path.sep);
+const managedInstall = () => paths.installed();
 
 function isNewer(candidate, current) {
   const parse = (v) => String(v).replace(/^v/, '').split('.').map((n) => parseInt(n, 10) || 0);

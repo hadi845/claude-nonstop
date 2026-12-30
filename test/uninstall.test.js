@@ -48,3 +48,20 @@ test('uninstall --purge leaves nothing in its folder', { timeout: 60000 }, async
   assert.deepEqual(fs.existsSync(home) ? fs.readdirSync(home) : [], []);
   if (process.platform === 'win32') assert.ok(ran.some((r) => /^reg delete .*Run/.test(r)), 'the startup entry goes');
 });
+
+test('an installation is recognised when the home folder is a link', () => {
+  const root = fs.mkdtempSync(path.join(require('os').tmpdir(), 'cn-link-'));
+  const there = path.join(root, 'real');
+  fs.cpSync(path.join(ROOT, 'src', 'paths.js'), path.join(there, 'app', 'src', 'paths.js'), { recursive: true });
+  fs.mkdirSync(path.join(there, 'app', 'bin'), { recursive: true });
+  fs.writeFileSync(path.join(there, 'app', 'bin', 'claude-nonstop.js'), '');
+  // A junction needs no special right on Windows.
+  fs.symlinkSync(there, path.join(root, 'link'), 'junction');
+  const ask = (home, file) => realSync(process.execPath, ['-p', `require(${JSON.stringify(file)}).installed()`], { encoding: 'utf8', env: { ...process.env, CLAUDE_NONSTOP_HOME: home } }).stdout.trim();
+  const script = path.join('app', 'src', 'paths.js');
+  assert.equal(ask(path.join(root, 'link'), path.join(root, 'link', script)), 'true');
+  assert.equal(ask(there, path.join(there, script)), 'true');
+  assert.equal(ask(path.join(root, 'link'), path.join(ROOT, 'src', 'paths.js')), 'false', 'a checkout is none');
+  fs.rmSync(path.join(root, 'link'));
+  fs.rmSync(root, { recursive: true, force: true });
+});
