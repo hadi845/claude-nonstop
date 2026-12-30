@@ -92,7 +92,9 @@ fn stands_at_the_edge_and_opens_when_it_is_clicked() {
     let s = x.look(NOTCH_WINDOW).unwrap();
     let left = (x.size.0 - 72) / 2;
     assert_eq!(s.at, (left - 24, -24, 120, 76), "with its light around it");
-    assert_eq!(s.px[(30 * 120 + 33) as usize], 0xFF00_0000, "black inside");
+    // Rounded a hair differently on other processors.
+    let inside = s.px[(30 * 120 + 33) as usize];
+    assert!(inside >> 24 == 255 && [16, 8, 0].iter().all(|c| inside >> c & 0xFF <= 2), "black inside: {inside:08X}");
     assert!(s.alpha(2, 74) < 60, "and clear outside");
     assert_eq!(x.feels(NOTCH_WINDOW), [(left, 0, 72, 28)], "it feels the pointer only where it can be seen");
     let first = s.px.clone();

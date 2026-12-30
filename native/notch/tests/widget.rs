@@ -26,6 +26,8 @@ struct Bar {
 }
 const TRAY: i32 = 258;
 const APP: i32 = 44;
+/// So few apps that there's room beside them, even on a screen of 1024 pixels.
+const FEW: i32 = 4;
 
 impl Bar {
     fn start(class: &str) -> Bar {
@@ -126,7 +128,7 @@ const OFF: &str = r#","on":false"#;
 
 #[test]
 fn finds_its_place_and_makes_room() {
-    let r = Run::new("room", "working", OFF, "", 8, false);
+    let r = Run::new("room", "working", OFF, "", FEW, false);
     // Beside the notification area, 8 from it, in the middle of the bar.
     let x = r.bar.w - TRAY - 8 - 66;
     r.stands_at(x);
@@ -134,13 +136,13 @@ fn finds_its_place_and_makes_room() {
     // Apps up to the notification area: it goes.
     r.bar.apps((r.bar.w - TRAY) / APP, true);
     wait("the widget to make room", || r.at().is_none());
-    r.bar.apps(8, true);
+    r.bar.apps(FEW, true);
     r.stands_at(x);
     // On the left it stands after the buttons, or at the very end when they're centred.
     r.g.send(&with_widget("working", OFF, r#","side":"left","look":"all""#));
-    r.stands_at(8 * APP + 8);
+    r.stands_at(FEW * APP + 8);
     assert_eq!(r.at().map(|p| p.2 - p.0), Some(122));
-    r.bar.apps(8, false);
+    r.bar.apps(FEW, false);
     r.stands_at(8);
     // The bar hides itself, and comes back.
     r.bar.slide(true);
@@ -154,12 +156,12 @@ fn finds_its_place_and_makes_room() {
 
 #[test]
 fn comes_back_when_the_taskbar_is_started_anew() {
-    let mut r = Run::new("anew", "idle", OFF, "", 8, false);
+    let mut r = Run::new("anew", "idle", OFF, "", FEW, false);
     let x = r.bar.w - TRAY - 74;
     r.stands_at(x);
     r.bar.end();
     r.bar = Bar::start("claude-nonstop test bar anew");
-    r.bar.apps(8, false);
+    r.bar.apps(FEW, false);
     let _ = unsafe { ShowWindow(r.widget(), SW_HIDE) };
     // What Explorer tells every window once its taskbar is there. Only ours hears it here.
     unsafe {
@@ -171,7 +173,7 @@ fn comes_back_when_the_taskbar_is_started_anew() {
 
 #[test]
 fn a_click_opens_the_panel_above_it_or_the_app() {
-    let r = Run::new("click", "working", OFF, "", 8, false);
+    let r = Run::new("click", "working", OFF, "", FEW, false);
     r.stands_at(r.bar.w - TRAY - 74);
     r.click();
     wait("the panel", || r.panel().is_some());
@@ -200,7 +202,7 @@ fn a_click_opens_the_panel_above_it_or_the_app() {
 
 #[test]
 fn opens_by_itself_when_claude_needs_you_but_only_without_the_notch() {
-    let r = Run::new("needs", "working", OFF, "", 8, false);
+    let r = Run::new("needs", "working", OFF, "", FEW, false);
     r.stands_at(r.bar.w - TRAY - 74);
     r.g.send(&with_widget("needs", OFF, ""));
     wait("the panel to open by itself", || r.panel().is_some());

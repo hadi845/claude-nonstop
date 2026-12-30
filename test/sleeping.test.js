@@ -119,6 +119,7 @@ test('an open page keeps it awake', { skip, timeout: 60000 }, async () => {
   const cookie = (await call(`${base}/auth?t=${token2}`)).headers['set-cookie'][0].split(';')[0];
   const req = require('http').get(`${base}/api/events`, { headers: { cookie }, agent: false });
   await new Promise((resolve) => req.on('response', resolve));
+  await wait('the gateway to say who it is', () => pid() && alive(pid()));
   const mine = pid();
   await nap(4000);
   assert.ok(mine && pid() === mine && alive(mine));

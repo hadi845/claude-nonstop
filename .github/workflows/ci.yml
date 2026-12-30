@@ -81,8 +81,8 @@ jobs:
       - name: Tests
         working-directory: native
         run: |
-          if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a cargo test --release --workspace --locked
-          else cargo test --release --workspace --locked -- --test-threads=1; fi
+          if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a cargo test --release --workspace --locked --no-fail-fast
+          else cargo test --release --workspace --locked --no-fail-fast -- --test-threads=1; fi
       - name: Pack
         run: |
           from=native/target/release
