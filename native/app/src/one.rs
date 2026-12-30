@@ -13,6 +13,19 @@ fn name() -> String {
     format!("claude-nonstop-app-{h:016x}")
 }
 
+/// Tells the window. When it's asked to close it usually does at once. But it can't hear anything
+/// while the system's web view is still starting, which takes seconds the first time, and whoever
+/// asks is waiting to delete this program.
+fn pass_on(tell: &EventLoopProxy<Do>, what: Do) -> bool {
+    let leave = matches!(what, Do::Leave);
+    let heard = tell.send_event(what).is_ok();
+    if leave {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        std::process::exit(0);
+    }
+    heard
+}
+
 pub struct Mine {
     #[cfg(windows)]
     knock: super::win::Knock,
@@ -37,7 +50,7 @@ impl Mine {
         // It sleeps until somebody knocks.
         let _ = std::thread::Builder::new().stack_size(64 * 1024).spawn(move || {
             while let Some(what) = self.knock.wait() {
-                if tell.send_event(what).is_err() {
+                if !pass_on(&tell, what) {
                     return;
                 }
             }
@@ -88,7 +101,7 @@ impl Mine {
                 let mut what = [0u8; 1];
                 let _ = knock.set_read_timeout(Some(std::time::Duration::from_secs(1)));
                 let _ = knock.read(&mut what);
-                if tell.send_event(if what == *b"q" { Do::Leave } else { Do::Front }).is_err() {
+                if !pass_on(&tell, if what == *b"q" { Do::Leave } else { Do::Front }) {
                     return;
                 }
             }
