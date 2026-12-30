@@ -520,8 +520,8 @@ impl App {
 
     /// The window that feels the pointer: exactly as large as what's shown, and seen by nobody.
     fn touchable(&self) {
-        // Over an administrator's window a press can't be passed on, so it must never land here.
-        let blocked = place::lets_clicks_through(&self.sit, &self.set, self.shown) && under::front_is_elevated();
+        // To an administrator's window a press can't be passed on, so it must never land here.
+        let blocked = place::lets_clicks_through(&self.sit, &self.set, self.shown) && under::front_is_out_of_reach();
         let above = self.above && self.sit.open;
         unsafe {
             if !above && (self.shown == Shown::Nothing || self.through || blocked) {

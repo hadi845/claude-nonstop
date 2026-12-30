@@ -168,27 +168,35 @@ pub fn full_screen(screen: Area) -> bool {
     }
 }
 
-/// Whether the window in front belongs to a program running as administrator. Windows doesn't
-/// let us pass clicks on to those.
-pub fn front_is_elevated() -> bool {
+/// Whether a program runs as administrator. None: we may not even look, so it has more rights
+/// than we have.
+fn elevated(process: windows::Win32::Foundation::HANDLE) -> Option<bool> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
-    use windows::Win32::System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows::Win32::System::Threading::OpenProcessToken;
     unsafe {
-        let mut pid = 0;
-        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
-        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return pid != 0 };
         let mut token = Default::default();
-        let opened = OpenProcessToken(process, TOKEN_QUERY, &mut token);
-        let _ = CloseHandle(process);
-        // What we may not even look at runs with more rights than we have.
-        if opened.is_err() {
-            return true;
-        }
+        OpenProcessToken(process, TOKEN_QUERY, &mut token).ok()?;
         let mut e = TOKEN_ELEVATION::default();
         let mut n = 0;
         let ok = GetTokenInformation(token, TokenElevation, Some((&mut e as *mut TOKEN_ELEVATION).cast()), size_of::<TOKEN_ELEVATION>() as u32, &mut n);
         let _ = CloseHandle(token);
-        ok.is_ok() && e.TokenIsElevated != 0
+        Some(ok.is_ok() && e.TokenIsElevated != 0)
+    }
+}
+
+/// Whether the window in front belongs to a program with more rights than ours, one running as
+/// administrator. Windows doesn't let us pass clicks on to those. Running as administrator
+/// ourselves, we may.
+pub fn front_is_out_of_reach() -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return pid != 0 };
+        let more = elevated(process).unwrap_or(true);
+        let _ = CloseHandle(process);
+        more && elevated(GetCurrentProcess()) != Some(true)
     }
 }
