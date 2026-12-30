@@ -162,6 +162,13 @@ fn opened(state: &str, notch: &str) -> (Gateway, Notch, Touch) {
 }
 
 /// Presses and releases on a place in the panel, in the design's units.
+/// Puts the notch on the side of the top edge where the real pointer isn't. A panel that opens
+/// under it rightly stays open, and nobody's pointer is moved for a test.
+fn away_from_the_pointer() -> &'static str {
+    let mut p = windows::Win32::Foundation::POINT::default();
+    let _ = unsafe { GetCursorPos(&mut p) };
+    if p.x > unsafe { GetSystemMetrics(SM_CXSCREEN) } / 2 { r#","at":0.0"# } else { r#","at":1.0"# }
+}
 fn press(t: &Touch, x: i32, y: i32) {
     let (left, top, _, _) = t.area().unwrap();
     t.mouse(DOWN, left + 6 + x, top + 6 + y);
@@ -174,7 +181,7 @@ fn asked(g: &Gateway, what: &str) {
 
 #[test]
 fn the_panel_opens_on_a_click_and_what_is_pressed_in_it_happens() {
-    let (g, _n, t) = opened("working", "");
+    let (g, _n, t) = opened("working", away_from_the_pointer());
     // Studio, the third account.
     press(&t, 14 + 2 * 69 + 33, 330);
     asked(&g, r#"PUT /api/pin {"type":"account","id":"studio"}"#);
