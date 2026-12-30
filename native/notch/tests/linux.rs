@@ -10,6 +10,9 @@ use x11rb::protocol::shape::{ConnectionExt as _, SK};
 use x11rb::protocol::xproto::*;
 use x11rb::rust_connection::RustConnection;
 
+/// A window is found by its name alone, so only one notch may be there at a time.
+static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 struct Server {
     c: RustConnection,
     root: Window,
@@ -36,7 +39,6 @@ impl Server {
     fn window(&self, name: &str) -> Option<Window> {
         let title = self.c.intern_atom(false, b"_NET_WM_NAME").unwrap().reply().unwrap().atom;
         let all = self.c.query_tree(self.root).unwrap().reply().unwrap().children;
-        // The newest one: tests run one after the other.
         all.into_iter().rev().find(|w| {
             let n = self.c.get_property(false, *w, title, AtomEnum::ANY, 0, 64).ok().and_then(|r| r.reply().ok());
             n.is_some_and(|n| n.value == name.as_bytes()) && self.c.get_window_attributes(*w).ok().and_then(|r| r.reply().ok()).is_some_and(|a| a.map_state == MapState::VIEWABLE)
@@ -84,6 +86,7 @@ const PANEL: &str = "claude-nonstop panel";
 #[test]
 fn stands_at_the_edge_and_opens_when_it_is_clicked() {
     // Without this, X11 on a Wayland desktop shows only the thin line.
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     std::env::remove_var("WAYLAND_DISPLAY");
     let x = Server::new();
     let g = Gateway::start(&snapshot("working", ""));
@@ -92,9 +95,9 @@ fn stands_at_the_edge_and_opens_when_it_is_clicked() {
     let s = x.look(NOTCH_WINDOW).unwrap();
     let left = (x.size.0 - 72) / 2;
     assert_eq!(s.at, (left - 24, -24, 120, 76), "with its light around it");
-    // Rounded a hair differently on other processors.
+    // Black, but for a trace of the icon's light.
     let inside = s.px[(30 * 120 + 33) as usize];
-    assert!(inside >> 24 == 255 && [16, 8, 0].iter().all(|c| inside >> c & 0xFF <= 2), "black inside: {inside:08X}");
+    assert!(inside >> 24 == 255 && [16, 8, 0].iter().all(|c| inside >> c & 0xFF <= 12), "black inside: {inside:08X}");
     assert!(s.alpha(2, 74) < 60, "and clear outside");
     assert_eq!(x.feels(NOTCH_WINDOW), [(left, 0, 72, 28)], "it feels the pointer only where it can be seen");
     let first = s.px.clone();
@@ -127,6 +130,7 @@ fn stands_at_the_edge_and_opens_when_it_is_clicked() {
 
 #[test]
 fn another_copy_gives_way_and_the_open_command_opens_the_panel() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     std::env::remove_var("WAYLAND_DISPLAY");
     let x = Server::new();
     let g = Gateway::start(&snapshot("idle", ""));

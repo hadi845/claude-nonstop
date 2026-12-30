@@ -17,6 +17,8 @@ const { spawn, spawnSync } = require('child_process');
 const { isolate, BIN } = require('./helpers');
 
 const built = process.env.CLAUDE_NONSTOP_BUILT && path.resolve(process.env.CLAUDE_NONSTOP_BUILT);
+// Rust finds its own things in the real home folder, which is about to be another one.
+for (const [name, dir] of [['CARGO_HOME', '.cargo'], ['RUSTUP_HOME', '.rustup']]) process.env[name] = process.env[name] || path.join(require('os').homedir(), dir);
 const { root, env } = isolate();
 const home = env.CLAUDE_NONSTOP_HOME;
 delete process.env.CLAUDE_NONSTOP_NO_NATIVE;
