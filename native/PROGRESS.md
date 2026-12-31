@@ -38,7 +38,7 @@ At `a64a8bf`, 8 tests failed on this PC, and the suite took 132 s. All fixed, an
 
 - **Step 8**: the sleeping gateway, off by default (`spec/sleeping-gateway.md`). `test/sleeping.test.js` runs it with the real notch, a key locked by Windows and a stand-in for Anthropic: sleeping, waking, ten at once, what's remembered, an open page, the notch program gone, switched off and on. The real Claude Code 2.1.332 woke it three times without an error. The gateway's repeating timers are gone in any case (`src/due.js`).
 
-- **Step 9**: macOS, written and compiled without a warning for Apple silicon, never run. `spec/macos-linux.md` says what a person must check.
+- **Step 9**: macOS, written and compiled without a warning. The notch has run on a Mac only in CI, where nobody sees it. `spec/macos-linux.md` says what a person must check.
 
 - **Step 10**: Linux, run in this PC's Ubuntu (WSL) with a real X server: `native/notch/tests/linux.rs`, the tray icon against a stand-in for the desktop's bar, all Node tests, and the sleeping gateway with the Linux notch.
 
@@ -81,21 +81,22 @@ Other numbers from this PC:
 
 ## Next
 
-- Nothing is left from the brief. What a person has to do: the checks in `spec/macos-linux.md`, a first CI run, and what's listed below.
+- Nothing is left from the brief. What a person has to do: the checks in `spec/macos-linux.md`, and what's listed below.
+- CI has passed on Windows, macOS and Linux, on the fork the pull request comes from (commit `dce0052`, 17 jobs).
 
 ## Untested
 
 - Codex, Cursor and the Claude desktop app aren't on this PC. Their waits come from Codex's source and Anthropic's documentation, not from running them.
 - Real sleep and real Wi-Fi changes. The parts that notice them are tested with a jumped clock and closed sockets.
-- macOS: nothing of it has run. Linux: not on a real desktop (KDE, Sway, GNOME), nor its Wayland part, which WSL has no layer for, nor the app window with WebKitGTK.
+- macOS: nobody has seen it. In CI the notch started, kept running and stayed within the limits, which are doubled there. How it looks, clicking it, the menu bar item and the app window are untested. Linux: not on a real desktop (KDE, Sway, GNOME), nor its Wayland part, which WSL has no layer for, nor the app window with WebKitGTK.
 - The window manager's share at 8 steps a second is worked out from the measured line (about 4 ms/s), not measured by itself: other programs on this PC keep it busy.
 - An administrator's window under the thin line: the code is there, but starting one needs a prompt only a person can answer.
 - Two screens, and a real 150% screen.
 - The widget after a real restart of Explorer, a real light or left-aligned taskbar, and one that really hides itself: tested with a taskbar of our own that does the same.
 - Windows 10.
 - The page against real cloud chats, a real desktop app and a real Codex. They aren't on this PC; the tests use stand-ins.
-- `install.ps1` and `install.sh` themselves, and `claude-nonstop uninstall` for real: they change startup entries, PATH and certificates, which mustn't happen on this PC. CI runs both.
-- The CI changes: nothing was pushed. The builds for ARM64, macOS and Linux have never run.
+- `install.ps1` and `install.sh` with the notch and the app window: no published release has them yet. CI has installed and removed claude-nonstop without them on all three systems.
+- The programs for ARM64, macOS and Linux on somebody's own computer. CI builds them, and its tests pass there.
 - `scripts/release.js` with real archives from CI.
 - A PC with Smart App Control on, and what an antivirus says to the programs.
 - A PC without Microsoft's web view (some Windows 10). The window then opens the page in the browser.

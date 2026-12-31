@@ -64,7 +64,7 @@ On this Windows PC, in its Ubuntu 26.04 (WSL, with a real X server):
 
 **The moving icon is over its limit there.** A program that only wakes up eight times a second and does nothing costs 34 ms a minute in this virtual Linux, and 49 ms when it also sends one small message; ours costs 52. On a real computer waking up is several times cheaper, so it's likely within the limit, but that has to be measured. The limit stays.
 
-The macOS code compiles without a warning for Apple silicon. **It has never run.**
+The macOS code compiles without a warning. **Nobody has seen it run.** In CI, `native/notch/tests/budget.rs` starts the notch on a Mac: it kept running and stayed within the limits, which are doubled there. That says nothing about how it looks or whether it can be clicked, and the app window has only been compiled.
 
 ## What a person must check
 
