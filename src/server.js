@@ -473,6 +473,8 @@ async function serve({ port, behind = false } = {}) {
     await listenAll({ first: false }).catch((err) => log(`rest: couldn't take port ${mainPort} back (${err.code || err.message})`));
     handing = false;
   };
+  // It may have been switched off while this gateway started, before its settings were watched.
+  if (behind && !config.load().sleeps) arrange();
 }
 
 // Whether somebody else's gateway answers at this port within 12 seconds.
