@@ -56,7 +56,7 @@ test('moves to the next account when the main one hit its limit', async () => {
   const [s] = sessions();
   assert.equal(s.account, profile.id);
   assert.equal(s.env.CLAUDE_CONFIG_DIR, profile.configDir);
-  assert.match(r.stderr, /Main account is at its limit until .*3:45 PM\./);
+  assert.match(r.stderr, /Main account is at its limit until .*\d{1,2}:\d\d [AP]M\./);
 });
 
 test('remembers a limited account for a while instead of checking it every launch', async () => {

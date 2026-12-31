@@ -4,6 +4,14 @@
 // started, answers the usage probe and `auth status`, and, like Claude Code, runs an
 // apiKeyHelper from --settings through the system shell to get a key.
 
+// As Claude Code says it, two hours from now. A fixed time would lie in the past for a while
+// every day, and a limit that just ended is no limit any more.
+function limitText() {
+  const at = new Date(Date.now() + 2 * 3600000);
+  const minutes = at.getMinutes() ? `:${String(at.getMinutes()).padStart(2, '0')}` : '';
+  return `You've hit your session limit · resets ${at.getHours() % 12 || 12}${minutes}${at.getHours() < 12 ? 'am' : 'pm'}`;
+}
+
 const fs = require('fs');
 const path = require('path');
 const { execSync } = require('child_process');
@@ -46,7 +54,7 @@ if (args.includes('-p')) {
     }
   }
   process.stdout.write(
-    `${JSON.stringify({ type: 'result', is_error: isLimited, result: isLimited ? "You've hit your session limit · resets 3:45pm" : 'OK' })}\n`,
+    `${JSON.stringify({ type: 'result', is_error: isLimited, result: isLimited ? limitText() : 'OK' })}\n`,
   );
   process.exit(isLimited ? 1 : 0);
 }
@@ -142,7 +150,7 @@ if (failsLeft > 0) {
   });
   setTimeout(() => {
     const error = onKeys ? 'billing_error' : 'rate_limit';
-    fire('StopFailure', { error, last_assistant_message: error === 'rate_limit' ? "You've hit your session limit · resets 3:45pm" : 'API Error: Your credit balance is too low' });
+    fire('StopFailure', { error, last_assistant_message: error === 'rate_limit' ? limitText() : 'API Error: Your credit balance is too low' });
     setTimeout(() => {
       fire('UserPromptSubmit', { prompt: 'continue' });
       record({ kind: 'continued', account, session: sessionId });

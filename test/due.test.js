@@ -131,20 +131,23 @@ test('usage is read while requests go out or somebody looks, and never otherwise
   expires(5 * 3600000);
   const asked = () => api.requests.filter((r) => String(r.path || r.url).includes('/oauth/usage')).length;
   const nap = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  // A busy computer may take its time.
+  const until = async (n) => {
+    for (let i = 0; i < 250 && asked() < n; i++) await nap(20);
+    return asked() >= n;
+  };
   usage.start({ now: false });
   await nap(200);
   const none = asked();
   usage.looked(true);
-  await nap(400);
-  assert.ok(asked() >= none + 3, 'again and again while the page is open');
+  assert.ok(await until(none + 3), 'again and again while the page is open');
   usage.looked(false);
-  await nap(200);
+  await nap(400);
   const then = asked();
   await nap(300);
   assert.equal(asked(), then, 'and then no more');
   events.emit('request', { keyId: 'k', status: 200 });
-  await nap(100);
-  assert.ok(asked() > then);
+  assert.ok(await until(then + 1), 'a request brings fresh numbers');
 });
 
 test('only an open or working session keeps the gateway from sleeping', () => {
